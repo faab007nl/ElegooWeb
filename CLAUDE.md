@@ -14,7 +14,7 @@ on demand when working in that area:
   little here, the printer boundary no gate can enforce, and why `/rauto --parallel N`'s
   gate split is unnecessary in this repo (no e2e, no port-binding gate)
 - `.agents/architecture.md` — one MQTT connection fanned out to WebSocket / REST /
-  `/mcp` / Moonraker / OctoPrint / Telegram; which layer a change belongs in
+  `/mcp` / Moonraker / OctoPrint / Discord; which layer a change belongs in
 - `.agents/deployment.md` — production is a Docker Compose stack (`elegoo-web` container)
   rooted at `/opt/elegooweb`, not the systemd unit (stopped, kept for rollback); what
   `IN_PRODUCTION` means here
@@ -47,5 +47,6 @@ command, the gaps, the traps — are in [`.agents/gates.md`](.agents/gates.md).
 
 **Never command the live printer to test a change.** Reads are fine; `set_temperature`,
 `move`, `home`, `start_print`, `pause_print`, `stop_print` and `emergency_stop` drive a
-physical machine with heaters and motors. Those are operator actions — give the exact
+physical machine with heaters and motors — and switching the Tapo smart plug
+(`POST /api/power`) cuts its mains power. Those are operator actions — give the exact
 command and ask, never fire it. See AGENTS.md.

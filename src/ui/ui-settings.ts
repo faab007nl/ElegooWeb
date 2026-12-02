@@ -7,6 +7,13 @@ export interface UISettings {
   chartWindows: Record<string, number>;
   /** Camera overlay enabled */
   cameraOverlay: boolean;
+  cameraExpanded: boolean;
+  /** Phone bottom-bar section (mobile-nav.ts). */
+  mobileSection: string;
+  /** Filament page sub-tab: 'spools' | 'calc'. */
+  filamentTab: string;
+  /** Settings page: which side-menu section is open. */
+  settingsGroup: string;
   /** Structured log direction filter */
   slogDirection: string;
   /** Structured log type filter */
@@ -21,16 +28,6 @@ export interface UISettings {
   listSort: Record<string, { key: string; dir: string }>;
   /** Per-list dropdown filter selections, keyed by `<listId>.<selectId>` (ELEG-49) */
   listSelect: Record<string, string>;
-  /** Play a sound on print completion and critical errors (ELEG-46). Off by default. */
-  alertSound: boolean;
-  /** Alert volume, 0..1 (ELEG-46) */
-  alertVolume: number;
-  /**
-   * Show a desktop notification alongside the audible alert (ELEG-84). Off by default,
-   * same reasoning as `alertSound` — and it also needs an explicit browser permission
-   * grant before it can do anything regardless of this setting.
-   */
-  notifyDesktop: boolean;
   /** Show log timestamps as "2m ago" rather than a clock (ELEG-45). Off by default. */
   relativeTimestamps: boolean;
 }
@@ -38,6 +35,10 @@ export interface UISettings {
 const defaults: UISettings = {
   chartWindows: {},
   cameraOverlay: false,
+  cameraExpanded: false,
+  mobileSection: 'print',
+  filamentTab: 'spools',
+  settingsGroup: 'general',
   slogDirection: 'all',
   slogType: 'all',
   slogMethod: 'all',
@@ -45,12 +46,6 @@ const defaults: UISettings = {
   theme: 'auto',
   listSort: {},
   listSelect: {},
-  // Off by default: a dashboard that starts making noise is a bad first impression,
-  // and the autoplay policy means it would often be refused anyway (ELEG-46).
-  alertSound: false,
-  alertVolume: 0.5,
-  // Off by default, same reasoning as alertSound (ELEG-84).
-  notifyDesktop: false,
   // Absolute by default: it is what you need when correlating with journalctl, the
   // printer's display or someone else's screenshot (ELEG-45).
   relativeTimestamps: false,

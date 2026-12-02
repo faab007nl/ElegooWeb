@@ -81,7 +81,21 @@ export interface PrintReport {
   chartPointCount: number;
   /** Key events during print */
   events: Array<{ ts: number; summary: string }>;
+  /**
+   * Electricity the printer drew during the print, from the smart plug's meter
+   * (power-manager.ts). Absent without a metering plug. `coverage` < 1 means the meter
+   * was not read for part of the print (service restart, plug unreachable).
+   */
+  energy?: {
+    wh: number;
+    avgW: number;
+    peakW: number;
+    coverage: number;
+    cost: number | null;
+  };
 }
+
+export type EnergySource = (from: number, to: number) => PrintReport['energy'] | null;
 
 interface MinMaxAvg {
   min: number;
@@ -95,6 +109,7 @@ const SNAPSHOT_INTERVAL_MS = 2 * 60 * 1000;
 const MAX_SNAPSHOTS = 60;
 
 export class PrintReportCollector extends EventEmitter {
+  private energySource: EnergySource | null = null;
   private reportsDir: string;
   private activeReport: ActivePrint | null = null;
   /** Last progress milestone that triggered a snapshot (0, 10, 20, ...) */
@@ -284,6 +299,8 @@ export class PrintReportCollector extends EventEmitter {
       chartPointCount: chartData.length,
       events: active.events,
     };
+    const energy = this.energySource?.(active.startedAt, endedAt);
+    if (energy) report.energy = energy;
 
     // Save report JSON + chart data
     try {
@@ -363,6 +380,8 @@ export class PrintReportCollector extends EventEmitter {
       startedAt: number;
       endedAt: number;
       duration: number;
+      energyWh: number | null;
+      energyCost: number | null;
     }>
   > {
     try {
@@ -374,6 +393,8 @@ export class PrintReportCollector extends EventEmitter {
         startedAt: number;
         endedAt: number;
         duration: number;
+        energyWh: number | null;
+        energyCost: number | null;
       }> = [];
 
       for (const entry of entries) {
@@ -388,6 +409,8 @@ export class PrintReportCollector extends EventEmitter {
             startedAt: report.startedAt,
             endedAt: report.endedAt,
             duration: report.duration,
+            energyWh: report.energy?.wh ?? null,
+            energyCost: report.energy?.cost ?? null,
           });
         } catch {
           // Skip broken reports
@@ -447,6 +470,11 @@ export class PrintReportCollector extends EventEmitter {
   }
 
   /** Check if a print is currently being tracked */
+  /** Where the energy for a finished print comes from (the smart plug). */
+  setEnergySource(fn: EnergySource): void {
+    this.energySource = fn;
+  }
+
   isActive(): boolean {
     return this.activeReport !== null;
   }

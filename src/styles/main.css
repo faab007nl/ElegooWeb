@@ -1153,49 +1153,6 @@ body {
   font-style: italic;
 }
 
-/* Camera fullscreen overlay */
-.camera-modal {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  background: rgba(0, 0, 0, 0.92);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.camera-modal.hidden {
-  display: none;
-}
-.camera-modal-content {
-  position: relative;
-  max-width: 95vw;
-  max-height: 95vh;
-}
-.camera-modal-img {
-  max-width: 95vw;
-  max-height: 95vh;
-  object-fit: contain;
-  border-radius: 8px;
-}
-.camera-modal-close {
-  position: absolute;
-  top: -12px;
-  right: -12px;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  border: none;
-  background: var(--bg-card);
-  color: var(--text);
-  font-size: 20px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
-}
-
 /* === System Info === */
 .system-info {
   font-size: 13px;
@@ -1591,6 +1548,11 @@ body {
   background: var(--text-muted);
   border-radius: 50%;
   transition: 0.2s;
+}
+
+.toggle input:disabled + .toggle-slider {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .toggle input:checked + .toggle-slider {
@@ -2371,7 +2333,9 @@ body {
   position: fixed;
   top: 56px;
   right: 16px;
-  z-index: 1000;
+  /* Above every dialog overlay (the print dialog is 10000) — a toast is often the answer
+     to something clicked inside one. */
+  z-index: 10050;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3713,6 +3677,15 @@ body {
 }
 
 /* ── Print confirmation dialog ─────────────────────────────── */
+.print-dialog-error {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--danger-dim);
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+
 .print-dialog-overlay {
   position: fixed;
   inset: 0;
@@ -3730,6 +3703,9 @@ body {
   width: 100%;
   max-width: 440px;
   max-height: 90vh;
+  /* dvh: the visible height on phones — 90vh includes the space behind the browser's
+     address bar, which pushed the footer (and its Print button) off screen. */
+  max-height: 90dvh;
   display: flex;
   flex-direction: column;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
@@ -3760,6 +3736,15 @@ body {
   padding: 16px;
   overflow-y: auto;
   flex: 1;
+  min-height: 0;
+}
+@media (max-width: 800px) {
+  .print-dialog-overlay {
+    padding: 10px;
+  }
+  .print-dialog {
+    max-height: calc(100dvh - 20px);
+  }
 }
 .print-dialog-file-info {
   display: flex;
@@ -4446,4 +4431,27 @@ body {
   margin: 0 0 6px;
   font-size: 12px;
   color: var(--warning);
+}
+
+/* "Printed" status on a file row (files.ts, from print history) */
+.file-printed {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.file-printed-ok {
+  background: var(--success-dim);
+  color: var(--success);
+}
+.file-printed-bad {
+  background: var(--danger-dim);
+  color: var(--danger);
+}
+.file-printed-now {
+  background: var(--accent-dim);
+  color: var(--accent);
 }

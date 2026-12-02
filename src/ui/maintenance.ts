@@ -2,6 +2,7 @@ import type { CommandSender } from '../ws-client';
 import type { PrinterState } from '../printer-state';
 import { $, escapeHtml } from './helpers';
 import { toast } from './toast';
+import { confirmDialog } from './confirm-dialog';
 
 let maintenanceClient: CommandSender | null = null;
 
@@ -32,14 +33,16 @@ export function bindMaintenanceControls(): void {
   const btnVibration = $('btn-maintenance-vibration') as HTMLButtonElement;
   const btnPID = $('btn-maintenance-pid') as HTMLButtonElement;
 
-  btnSelfCheck.addEventListener('click', () => {
+  btnSelfCheck.addEventListener('click', async () => {
     if (!maintenanceClient) return;
-    if (
-      !confirm(
-        'Run full self-check?\nThis performs auto-level, vibration optimization, and PID calibration sequentially.\nThe printer must be idle (not printing).',
-      )
-    )
-      return;
+    const ok = await confirmDialog({
+      title: 'Run full self-check?',
+      message:
+        'Runs auto-level, vibration optimization and PID calibration one after another. The toolhead and bed will move and heat.\nThe printer must be idle (not printing).',
+      confirmLabel: 'Run self-check',
+      tone: 'warning',
+    });
+    if (!ok || !maintenanceClient) return;
     toast('Starting self-check...', 'info');
     maintenanceClient.sendCommand(1035, {
       ringing_optimize: true,
@@ -48,28 +51,42 @@ export function bindMaintenanceControls(): void {
     });
   });
 
-  btnAutoLevel.addEventListener('click', () => {
+  btnAutoLevel.addEventListener('click', async () => {
     if (!maintenanceClient) return;
-    if (!confirm('Run auto-level?\nThe printer must be idle (not printing).')) return;
+    const ok = await confirmDialog({
+      title: 'Run auto-level?',
+      message: 'The toolhead will probe the bed.\nThe printer must be idle (not printing).',
+      confirmLabel: 'Run auto-level',
+      tone: 'warning',
+    });
+    if (!ok || !maintenanceClient) return;
     toast('Starting auto-level...', 'info');
     maintenanceClient.sendCommand(1032, {});
   });
 
-  btnVibration.addEventListener('click', () => {
+  btnVibration.addEventListener('click', async () => {
     if (!maintenanceClient) return;
-    if (
-      !confirm(
-        'Run vibration optimization (input shaper calibration)?\nThe printer must be idle (not printing).',
-      )
-    )
-      return;
+    const ok = await confirmDialog({
+      title: 'Run vibration optimization?',
+      message:
+        'Input shaper calibration — the toolhead will shake.\nThe printer must be idle (not printing).',
+      confirmLabel: 'Run calibration',
+      tone: 'warning',
+    });
+    if (!ok || !maintenanceClient) return;
     toast('Starting vibration optimization...', 'info');
     maintenanceClient.sendCommand(1033, {});
   });
 
-  btnPID.addEventListener('click', () => {
+  btnPID.addEventListener('click', async () => {
     if (!maintenanceClient) return;
-    if (!confirm('Run PID calibration?\nThe printer must be idle (not printing).')) return;
+    const ok = await confirmDialog({
+      title: 'Run PID calibration?',
+      message: 'The nozzle and bed will heat up.\nThe printer must be idle (not printing).',
+      confirmLabel: 'Run calibration',
+      tone: 'warning',
+    });
+    if (!ok || !maintenanceClient) return;
     toast('Starting PID calibration...', 'info');
     maintenanceClient.sendCommand(1034, {});
   });

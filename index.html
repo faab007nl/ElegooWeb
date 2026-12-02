@@ -2,16 +2,21 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#2196f3">
-  <meta name="description" content="Browser-based web frontend for Elegoo Centauri Carbon 2 printers">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1117" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="Local dashboard for the Elegoo Centauri Carbon 2 printer">
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="CC2">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="/manifest.json">
-  <link rel="icon" href="/icons/icon-192.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icons/icon-192.svg">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/icons/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Elegoo Web</title>
   <link rel="stylesheet" href="/src/styles/main.css">
+  <link rel="stylesheet" href="/src/styles/modern.css">
 <script>
       /*
        * Set the theme before first paint (ELEG-34). Inline and synchronous on purpose:
@@ -36,22 +41,63 @@
     </script>
   </head>
 <body>
+
+  <!-- Icon sprite (modern UI). Line icons, drawn with currentColor. -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol>
+    <symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="2" y="9" width="20" height="9" rx="2"/><path d="M6 14h12v7H6z"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-calc" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></symbol>
+    <symbol id="i-thermo" viewBox="0 0 24 24"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2a10 10 0 0 0 0 20c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.7 1.7-1.7h2c3 0 5.5-2.5 5.5-5.5C22 6 17.5 2 12 2Z"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7zM2 17l10 5 10-5M2 12l10 5 10-5"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="m5 9-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></symbol>
+    <symbol id="i-wind" viewBox="0 0 24 24"><path d="M17.7 7.7A2.5 2.5 0 1 1 19.5 12H2M9.6 4.6A2 2 0 1 1 11 8H2M12.6 19.4A2 2 0 1 0 14 16H2"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4M3.3 19a10 10 0 1 1 17.4 0"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.8 9.8 0 0 0-6.7 2.7L3 8M3 3v5h5M12 7v5l4 2"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M18 17V9M13 17V5M8 17v-3"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="M10 6h11M10 12h11M10 18h11M4 6h1v4M4 10h2M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M21 3h-6M21 3v6M21 3l-7 7M3 21h6M3 21v-6M3 21l7-7"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M14 10h6M14 10V4M14 10l7-7M10 14H4M10 14v6M10 14l-7 7"/></symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 15h10M7 11h6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></symbol>
+    <symbol id="i-spool" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v.01M17 21h4v-4M14 21v-3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m22 8-6 4 6 4z"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  </svg>
   <header id="app-header">
     <div class="header-left">
-      <h1>Elegoo CC2 web frontend</h1>
-      <span id="printer-name" class="subtitle"></span>
+      <div class="brand-mark"><svg class="ico" aria-hidden="true"><use href="#i-printer"/></svg></div>
+      <div class="brand-text">
+        <h1>Centauri Carbon 2</h1>
+        <span id="printer-name" class="subtitle"></span>
+      </div>
     </div>
     <div class="header-center">
       <nav class="main-tabs" id="main-tabs">
-        <button class="main-tab active" data-tab="dashboard">🖨️ Dashboard</button>
-        <button class="main-tab" data-tab="tools">🧮 Tools</button>
-        <button class="main-tab" data-tab="settings">⚙️ Settings</button>
-        <button class="main-tab" data-tab="debug">🐛 Debug</button>
-        <button class="main-tab" data-tab="help">❓ Help</button>
+        <button class="main-tab active" data-tab="dashboard"><svg class="ico" aria-hidden="true"><use href="#i-grid"/></svg><span>Dashboard</span></button>
+        <button class="main-tab" data-tab="tools"><svg class="ico" aria-hidden="true"><use href="#i-spool"/></svg><span>Filament</span></button>
+        <button class="main-tab" data-tab="settings"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span></button>
+        <button class="main-tab" data-tab="debug"><svg class="ico" aria-hidden="true"><use href="#i-terminal"/></svg><span>Debug</span></button>
+        <button class="main-tab" data-tab="help"><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg><span>Help</span></button>
       </nav>
     </div>
     <div class="header-right">
-      <button id="sidebar-toggle" class="btn btn-sm btn-ghost" title="Toggle sidebar">◧</button>
+      <button id="sidebar-toggle" class="btn btn-sm btn-ghost" title="Toggle sidebar" aria-label="Toggle sidebar"><svg class="ico" aria-hidden="true"><use href="#i-panel"/></svg></button>
       <div class="svc-header-wrap" id="svc-header-wrap">
         <button class="svc-header-badge" id="svc-header-badge" title="Service status">
           <span id="svc-header-dots"></span>
@@ -66,7 +112,10 @@
           </div>
         </div>
       </div>
+      <time id="header-clock" class="header-clock" aria-label="Current time"></time>
+      <button id="power-btn" class="btn btn-sm btn-ghost power-btn" type="button" hidden><svg class="ico" aria-hidden="true"><use href="#i-power"/></svg><span class="power-label"></span></button>
       <span id="connection-status" class="status-badge connecting">Connecting…</span>
+      <a id="logout-btn" class="btn btn-sm btn-ghost hidden" href="/logout" title="Sign out" aria-label="Sign out"><svg class="ico" aria-hidden="true"><use href="#i-logout"/></svg></a>
     </div>
   </header>
 
@@ -135,9 +184,14 @@
               <button id="btn-pause" class="btn btn-warning btn-icon" title="Pause">⏸</button>
               <button id="btn-resume" class="btn btn-success btn-icon hidden" title="Resume">▶</button>
               <button id="btn-stop" class="btn btn-danger btn-icon" title="Stop">⏹</button>
-              <button id="btn-estop" class="btn btn-danger btn-icon" title="Emergency Stop">🛑</button>
+              <button id="btn-estop" class="btn btn-danger btn-icon" title="Emergency Stop" aria-label="Emergency stop">🛑</button>
             </div>
           </div>
+          <!-- Pause schedule (print-schedule.ts): next pause / paused until, with Skip. -->
+          <div id="schedule-banner" class="schedule-banner hidden" role="status"></div>
+          <!-- Scheduled start (scheduled-start.ts): "starts at …", with Cancel. -->
+          <div id="start-banner" class="schedule-banner hidden" role="status"></div>
+          <div id="ai-budget-banner" class="schedule-banner ai-budget-banner hidden" role="status"></div>
 
 
         </aside>
@@ -145,7 +199,7 @@
         <main class="dashboard-main" id="dashboard-main">
         <!-- Temperatures -->
         <div class="card" id="temps-card">
-          <h3>🌡️ Temperatures</h3>
+          <h3><svg class="ico" aria-hidden="true"><use href="#i-thermo"/></svg>Temperatures</h3>
           <div class="temp-grid">
             <div class="temp-item">
               <div class="temp-row">
@@ -214,7 +268,10 @@
 
         <!-- Canvas / AMS -->
         <div class="card" id="canvas-card">
-          <h3>🎨 Canvas / AMS</h3>
+          <div class="card-header">
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-palette"/></svg>Canvas / AMS</h3>
+            <button id="canvas-filament-btn" class="btn btn-sm btn-ghost" title="Open filament &amp; spool management"><svg class="ico" aria-hidden="true"><use href="#i-spool"/></svg>Filament</button>
+          </div>
           <div id="canvas-status" class="canvas-grid">
             <div class="canvas-empty">Not connected</div>
           </div>
@@ -223,22 +280,27 @@
         <!-- Camera -->
         <div class="card" id="camera-card">
           <div class="card-header">
-            <h3>📷 Camera</h3>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-camera"/></svg>Camera</h3>
             <div class="camera-header-actions">
               <button id="camera-snapshot-btn" class="btn btn-sm btn-ghost" title="Save snapshot">📸 Snapshot</button>
-              <button id="camera-overlay-btn" class="btn btn-sm btn-ghost" title="Toggle status overlay">📊 Overlay</button>
-              <button id="camera-expand-btn" class="btn btn-sm btn-ghost" title="Toggle large view">⤢ Expand</button>
+              <button id="camera-share-btn" class="btn btn-sm btn-ghost cam-icon-btn" title="Share a live link" aria-label="Share a live link"><svg class="ico" aria-hidden="true"><use href="#i-share"/></svg></button>
+              <button id="camera-overlay-btn" class="btn btn-sm btn-ghost cam-icon-btn" title="Status overlay" aria-label="Status overlay" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg></button>
+              <button id="camera-expand-btn" class="btn btn-sm btn-ghost cam-icon-btn" title="Expand to full width" aria-label="Expand to full width" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-expand"/></svg></button>
+              <button id="camera-fullscreen-btn" class="btn btn-sm btn-ghost cam-icon-btn" title="Fullscreen (F)" aria-label="Fullscreen"><svg class="ico" aria-hidden="true"><use href="#i-fullscreen"/></svg></button>
             </div>
           </div>
-          <div class="camera-wrap" id="camera-wrap" title="Click to enlarge">
+          <div class="camera-wrap" id="camera-wrap" title="Click for fullscreen">
             <img id="camera-feed" alt="Camera off" class="camera-img">
             <div class="camera-overlay" id="camera-overlay">Camera not available</div>
+            <!-- Status overlay, drawn in the browser (see renderCameraHud in print-status.ts). -->
+            <div class="camera-hud hidden" id="camera-hud" aria-hidden="true"></div>
+            <button id="camera-fs-exit" class="camera-fs-exit" title="Exit fullscreen (Esc)" aria-label="Exit fullscreen">&times;</button>
           </div>
         </div>
 
         <!-- AI Monitor -->
         <div class="card" id="ai-card">
-          <h3>🤖 AI Monitor</h3>
+          <h3><svg class="ico" aria-hidden="true"><use href="#i-sparkle"/></svg>AI Monitor</h3>
           <div id="ai-panel">
             <div class="ai-empty">AI monitoring disabled or not started</div>
           </div>
@@ -268,7 +330,7 @@
 
         <!-- Event Log -->
         <div class="card" id="event-log-card">
-          <h3>📜 Event Log</h3>
+          <h3><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg>Event Log</h3>
           <div id="event-log-entries" class="event-log-entries">
             <div class="event-log-empty">No events yet</div>
           </div>
@@ -278,13 +340,14 @@
         <!-- Gcode Preview -->
         <div class="card" id="gcode-preview-card">
           <div class="card-header">
-            <h3>📐 Gcode Preview</h3>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>G-code Preview</h3>
             <div class="gcode-preview-actions">
               <button id="btn-gcode-follow" class="btn btn-sm btn-ghost active" title="Follow print progress">📍 Follow</button>
               <button id="btn-gcode-single-layer" class="btn btn-sm btn-ghost active" title="Show only current layer">🔍 Single Layer</button>
               <button id="btn-load-gcode" class="btn btn-sm btn-ghost" title="Load gcode file">📂 Load</button>
+              <button id="btn-gcode-expand" class="btn btn-sm btn-ghost" title="Open the large 3D viewer">⛶ Expand</button>
               <input type="file" id="gcode-file-input" accept=".gcode,.gco,.g" style="display:none">
-              <button id="btn-reset-layer-data" class="btn btn-sm btn-ghost" title="Reset layer duration data">🗑 Reset</button>
+              <button id="btn-reset-layer-data" class="btn btn-sm btn-ghost" title="Reset layer duration data"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Reset</button>
             </div>
           </div>
           <div class="gcode-preview-wrap">
@@ -302,7 +365,7 @@
 
         <!-- Control -->
         <div class="card" id="toolhead-card">
-          <h3>Control</h3>
+          <h3><svg class="ico" aria-hidden="true"><use href="#i-move"/></svg>Control</h3>
           <div class="control-layout">
             <div class="move-section">
               <div class="move-xy-grid">
@@ -373,7 +436,7 @@
 
         <!-- Fans -->
         <div class="card" id="fans-card">
-          <h3>Fans & Light</h3>
+          <h3><svg class="ico" aria-hidden="true"><use href="#i-wind"/></svg>Fans &amp; Light</h3>
           <div class="fan-grid">
             <div class="fan-item">
               <div class="fan-header">
@@ -431,11 +494,11 @@
 
         <!-- Speed & Flow -->
         <div class="card" id="speed-flow-card">
-          <h3>Speed &amp; Flow</h3>
+          <h3><svg class="ico" aria-hidden="true"><use href="#i-gauge"/></svg>Speed &amp; Flow</h3>
           <div class="speed-flow-live">
             <div class="speed-flow-item">
               <span class="speed-flow-label">Speed</span>
-              <span class="speed-flow-value" id="live-speed">-- mm/min</span>
+              <span class="speed-flow-value" id="live-speed">-- mm/s</span>
             </div>
             <div class="speed-flow-item">
               <span class="speed-flow-label">Extrusion</span>
@@ -465,8 +528,11 @@
         <!-- Print History -->
         <div class="card" id="print-history-card">
           <div class="card-header">
-            <h3>📜 Print History</h3>
-            <button id="btn-history-refresh" class="btn btn-sm btn-ghost" title="Refresh print history">⟳ Refresh</button>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-history"/></svg>Print History</h3>
+            <div class="history-header-actions">
+              <button id="btn-history-clear" class="btn btn-sm btn-ghost btn-danger-ghost" title="Delete every history entry from the printer"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Clear all</button>
+              <button id="btn-history-refresh" class="btn btn-sm btn-ghost" title="Refresh print history">⟳ Refresh</button>
+            </div>
           </div>
           <!-- Sibling of the list (ELEG-50), for the same reason as Files: the entries
                are replaced wholesale whenever a 1036 response lands. -->
@@ -480,7 +546,7 @@
         <!-- Print Reports -->
         <div class="card" id="print-reports-card">
           <div class="card-header">
-            <h3>📊 Print Reports</h3>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Print Reports</h3>
             <button id="btn-reports-refresh" class="btn btn-sm btn-ghost" title="Refresh reports">⟳ Refresh</button>
           </div>
           <!-- Sibling of the list (ELEG-51): the entries are replaced wholesale. -->
@@ -493,7 +559,7 @@
         <!-- Files -->
         <div class="card" id="files-card">
           <div class="files-header">
-            <h3>📁 Files</h3>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>Files</h3>
             <div class="files-header-actions">
               <label class="btn btn-sm btn-primary file-upload-label" id="file-upload-label">
                 📤 Upload
@@ -520,7 +586,7 @@
         <!-- Print Queue (ELEG-35) -->
         <div class="card" id="print-queue-card">
           <div class="card-header">
-            <h3>🗂️ Print Queue</h3>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-queue"/></svg>Print Queue</h3>
           </div>
           <!-- Static sibling of the list: the list is replaced wholesale whenever the
                queue changes, so the buttons and hint must not live inside it. -->
@@ -533,7 +599,7 @@
         <!-- Timelapse -->
         <div class="card" id="timelapse-card">
           <div class="files-header">
-            <h3>🎬 Timelapse</h3>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-video"/></svg>Timelapse</h3>
             <button class="btn btn-sm btn-ghost" id="timelapse-refresh">⟳ Refresh</button>
           </div>
           <div id="timelapse-player-wrap" class="timelapse-player-wrap hidden">
@@ -550,7 +616,7 @@
         <!-- Log -->
         <div class="card log-card" id="log-card">
           <div class="log-header">
-            <h3>📋 MQTT Log</h3>
+            <h3><svg class="ico" aria-hidden="true"><use href="#i-code"/></svg>MQTT Log</h3>
             <div class="log-tabs">
               <button class="log-tab active" data-tab="structured">Structured</button>
               <button class="log-tab" data-tab="raw">Raw</button>
@@ -611,27 +677,62 @@
         </main>
       </div>
 
-      <!-- Camera Fullscreen Overlay (positioned fixed, outside panels) -->
-      <div id="camera-modal" class="camera-modal hidden" tabindex="-1">
-        <div class="camera-modal-content">
-          <img id="camera-modal-img" alt="Camera" class="camera-modal-img">
-          <button id="camera-modal-close" class="camera-modal-close" title="Close">&times;</button>
-        </div>
-      </div>
     </div>
 
     <!-- Tools tab (hidden by default) -->
     <div id="tools-tab-content" class="settings-page hidden">
-      <div class="settings-page-inner" style="max-width: 1000px">
-        <h2 class="settings-page-title">🧮 Spool Calculator</h2>
-        <div id="tools-content"></div>
+      <div class="settings-page-inner filament-page">
+        <div class="filament-head">
+          <h2 class="settings-page-title">Filament</h2>
+          <div class="filament-head-actions">
+            <button class="btn btn-ghost hidden" id="spool-scan-btn"><svg class="ico" aria-hidden="true"><use href="#i-qr"/></svg>Scan label</button>
+            <button class="btn btn-ghost hidden" id="spool-photo-btn" title="Take a picture of a spool's label"><svg class="ico" aria-hidden="true"><use href="#i-camera"/></svg>Add from photo</button>
+            <button class="btn btn-primary" id="spool-add-btn"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>Add spool</button>
+          </div>
+        </div>
+        <nav class="filament-tabs" role="tablist" aria-label="Filament">
+          <button class="filament-tab active" role="tab" id="ftab-spools" aria-selected="true" aria-controls="fpanel-spools" data-ftab="spools"><svg class="ico" aria-hidden="true"><use href="#i-spool"/></svg>Spools</button>
+          <button class="filament-tab" role="tab" id="ftab-stats" aria-selected="false" aria-controls="fpanel-stats" data-ftab="stats" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Statistics</button>
+          <button class="filament-tab" role="tab" id="ftab-calc" aria-selected="false" aria-controls="fpanel-calc" data-ftab="calc" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-calc"/></svg>Spool calculator</button>
+        </nav>
+
+        <div id="fpanel-spools" role="tabpanel" aria-labelledby="ftab-spools">
+        <div id="spool-current" class="spool-current hidden"></div>
+
+        <section class="filament-section">
+          <h3>Loaded in the printer</h3>
+          <div id="spool-slots" class="spool-slots"></div>
+        </section>
+
+        <section class="filament-section">
+          <h3>Spools</h3>
+          <!-- Static sibling of the list (AGENTS.md): the list re-renders on every update. -->
+          <div id="spool-stats" class="spool-stats"></div>
+          <div id="spool-controls" class="spool-controls"></div>
+          <div id="spool-list" class="spool-list"></div>
+        </section>
+
+        <section class="filament-section">
+          <h3>Usage per print</h3>
+          <div id="spool-history" class="spool-history"></div>
+        </section>
+
+        </div>
+
+        <div id="fpanel-stats" role="tabpanel" aria-labelledby="ftab-stats" class="hidden">
+          <div id="spool-stats-view" class="spool-stats-view"></div>
+        </div>
+
+        <div id="fpanel-calc" role="tabpanel" aria-labelledby="ftab-calc" class="hidden">
+          <div id="tools-content" class="filament-section"></div>
+        </div>
       </div>
     </div>
 
     <!-- Settings tab (hidden by default, shown when Settings tab is active) -->
     <div id="settings-tab-content" class="settings-page hidden">
       <div class="settings-page-inner">
-        <h2 class="settings-page-title">⚙️ Settings</h2>
+        <h2 class="settings-page-title">Settings</h2>
         <div id="settings-content" class="settings-content-full"></div>
       </div>
     </div>
@@ -639,7 +740,7 @@
     <!-- Debug tab -->
     <div id="debug-tab-content" class="settings-page hidden">
       <div class="settings-page-inner" style="max-width: 1400px">
-        <h2 class="settings-page-title">🐛 Debug Panel</h2>
+        <h2 class="settings-page-title">Debug Panel</h2>
         <div class="debug-panel">
           <div class="debug-controls">
             <input type="text" id="debug-filter" placeholder="Filter fields..." class="log-filter-input">
@@ -654,7 +755,7 @@
             <span id="debug-logging-badge" class="log-paused-badge hidden">LOGGING</span>
             <button class="btn btn-sm btn-ghost" id="debug-export-state" title="Export current state as JSON">📤 State</button>
             <button class="btn btn-sm btn-ghost" id="debug-export-log" title="Export change log as JSON">📥 Changes</button>
-            <button class="btn btn-sm btn-ghost" id="debug-clear-log">🗑 Clear</button>
+            <button class="btn btn-sm btn-ghost" id="debug-clear-log"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Clear</button>
           </div>
           <div class="debug-watched">
             <span class="debug-watched-label">Watched:</span>
@@ -688,12 +789,27 @@
     <!-- Help tab -->
     <div id="help-tab-content" class="settings-page hidden">
       <div class="settings-page-inner" style="max-width: 1000px">
-        <h2 class="settings-page-title">❓ Help &amp; API Reference</h2>
+        <h2 class="settings-page-title">Help &amp; API Reference</h2>
         <div id="help-content"></div>
       </div>
     </div>
   </main>
 
   <script type="module" src="/src/main.ts"></script>
+  <!-- Phone navigation (mobile-nav.ts). Only visible below 800px. -->
+  <nav id="mobile-nav" class="mobile-nav" aria-label="Sections">
+    <button class="mnav-btn" data-section="print"><svg class="ico" aria-hidden="true"><use href="#i-printer"/></svg><span>Print</span></button>
+    <button class="mnav-btn" data-section="control"><svg class="ico" aria-hidden="true"><use href="#i-move"/></svg><span>Control</span></button>
+    <button class="mnav-btn" data-section="files"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span>Files</span></button>
+    <button class="mnav-btn" data-section="logs"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span>Logs</span></button>
+    <button class="mnav-btn" data-section="more" id="mnav-more" aria-haspopup="true" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-grid"/></svg><span>More</span></button>
+  </nav>
+  <div id="mobile-more" class="mobile-more hidden" role="menu">
+    <button role="menuitem" data-tab="tools"><svg class="ico" aria-hidden="true"><use href="#i-spool"/></svg>Filament</button>
+    <button role="menuitem" data-tab="settings"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg>Settings</button>
+    <button role="menuitem" data-tab="debug"><svg class="ico" aria-hidden="true"><use href="#i-terminal"/></svg>Debug</button>
+    <button role="menuitem" data-tab="help"><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg>Help</button>
+    <a role="menuitem" id="mobile-logout" class="hidden" href="/logout"><svg class="ico" aria-hidden="true"><use href="#i-logout"/></svg>Sign out</a>
+  </div>
 </body>
 </html>

@@ -14,6 +14,10 @@ import {
 import { requestPrintDialog } from './print-dialog';
 import { addToPrintQueue } from './print-queue';
 import { type ListControls, createListControls } from './list-controls';
+import { openModelViewer } from './model-viewer';
+import { type PrintedInfo, printedIndex, printedKey } from './list-sort';
+import { confirmDialog } from './confirm-dialog';
+import { type SheetAction, isPhone, openActionSheet } from './action-sheet';
 
 let currentSource: 'local' | 'u-disk' = 'local';
 let currentDir = '/';
@@ -220,7 +224,7 @@ function showFilePopover(file: FileEntry, anchor: HTMLElement): void {
   html += '<div class="file-popover-actions">';
   html += `<button class="btn btn-sm btn-ghost file-popover-preview" title="Full preview">🖼️ Preview</button>`;
   html += `<button class="btn btn-sm btn-ghost file-popover-download" title="Download">📥 Download</button>`;
-  html += `<button class="btn btn-sm btn-ghost file-popover-delete" title="Delete">🗑️ Delete</button>`;
+  html += `<button class="btn btn-sm btn-ghost file-popover-delete" title="Delete"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>`;
   html += '</div>';
 
   html += '</div></div>';
@@ -248,18 +252,7 @@ function showFilePopover(file: FileEntry, anchor: HTMLElement): void {
   });
   el.querySelector('.file-popover-delete')?.addEventListener('click', () => {
     closeFilePopover();
-    if (confirm(`Delete ${file.filename}?`)) {
-      _popoverClient?.sendCommand(1047, { storage_media: currentSource, file_path: [fullPath] });
-      setTimeout(() => {
-        _popoverClient?.sendCommand(1044, {
-          storage_media: currentSource,
-          dir: currentDir,
-          offset: 0,
-          limit: 200,
-        });
-        _popoverClient?.sendCommand(1048, { storage_media: currentSource });
-      }, 500);
-    }
+    void deleteFile(file.filename, fullPath);
   });
 
   // Position relative to anchor
@@ -303,22 +296,147 @@ function closeFilePopover(): void {
   }
 }
 
+/**
+ * Phones: the row's action buttons are hidden (too small, too easy to mis-tap) and tapping
+ * a file opens a sheet with the file's details and every action (action-sheet.ts).
+ */
+function openFileSheet(file: FileEntry, fullPath: string): void {
+  closeFilePopover();
+  const source = currentSource === 'u-disk' ? 'u-disk' : 'local';
+  const thumb = thumbnailCache.get(fullPath);
+  const info = _printed.get(printedKey(file.filename));
+  const isGcode = file.filename.toLowerCase().endsWith('.gcode');
+  const rows: Array<[string, string]> = [['Size', formatBytes(file.size)]];
+  if (file.print_time) rows.push(['Print time', formatTime(file.print_time)]);
+  if (file.layer) rows.push(['Layers', String(file.layer)]);
+  if (file.total_filament_used) rows.push(['Filament', `${file.total_filament_used.toFixed(1)} g`]);
+  if (info?.completed) {
+    rows.push([
+      'Printed',
+      `${info.completed}×${info.lastCompleted ? ` — last ${new Date(info.lastCompleted * 1000).toLocaleDateString()}` : ''}`,
+    ]);
+  } else if (info?.lastStatus === 'failed' || info?.lastStatus === 'stopped') {
+    rows.push(['Printed', `never completed (last ${info.lastStatus})`]);
+  }
+  const actions: SheetAction[] = [
+    {
+      label: '▶ Print',
+      tone: 'primary',
+      run: () => {
+        if (_lastState && _popoverClient) {
+          requestPrintDialog(file.filename, fullPath, _popoverClient, _lastState);
+        }
+      },
+    },
+    {
+      label: '＋ Add to queue',
+      run: () => void addToPrintQueue(fullPath, currentSource, file.print_time),
+    },
+  ];
+  if (isGcode) {
+    actions.push({
+      label: '🧊 View in 3D',
+      run: () => {
+        const detail = _lastState?.lastFileDetail;
+        openModelViewer(fullPath, {
+          source: currentSource,
+          colorMap: detail?.filename === fullPath ? _lastState?.colorMap : undefined,
+        });
+      },
+    });
+  }
+  actions.push(
+    {
+      label: '⬇ Download',
+      run: () => {
+        const a = document.createElement('a');
+        a.href = `/api/files/download?file=${encodeURIComponent(fullPath)}&source=${encodeURIComponent(source)}`;
+        a.download = file.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      },
+    },
+    { label: 'Delete', tone: 'danger', run: () => void deleteFile(file.filename, fullPath) },
+  );
+  const sheet = openActionSheet({
+    title: file.filename,
+    leadHtml: thumb
+      ? `<img class="file-sheet-thumb ${THUMBNAIL_CLASS}" src="data:image/png;base64,${thumb}" alt="">`
+      : '',
+    bodyHtml: `<table class="file-sheet-info">${rows.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`).join('')}</table>`,
+    actions,
+  });
+  const img = sheet.querySelector('.file-sheet-thumb') as HTMLImageElement | null;
+  if (img) applyDarkThumbnailCheck(img, img.parentElement as HTMLElement);
+}
+
+async function deleteFile(name: string, fullPath: string): Promise<void> {
+  const ok = await confirmDialog({
+    title: 'Delete file?',
+    message: `${name}\nThe file is removed from the printer. This cannot be undone.`,
+    confirmLabel: 'Delete',
+    tone: 'danger',
+  });
+  if (!ok) return;
+  _popoverClient?.sendCommand(1047, { storage_media: currentSource, file_path: [fullPath] });
+  setTimeout(() => {
+    _popoverClient?.sendCommand(1044, {
+      storage_media: currentSource,
+      dir: currentDir,
+      offset: 0,
+      limit: 200,
+    });
+    _popoverClient?.sendCommand(1048, { storage_media: currentSource });
+  }, 500);
+}
+
 let closePopoverTimeout: ReturnType<typeof setTimeout> | null = null;
 let fileDelegationBound = false;
+
+/**
+ * The detail popover is a hover feature. On a touch screen a tap *is* a hover (browsers
+ * fire mouseenter before the click) but there is never a mouseleave, so the popover
+ * opened over the list and stayed there, covering the ▶ buttons — and on iOS a DOM
+ * change in mouseenter swallows the tap's click outright. So: real mouse hover only.
+ */
+let lastTouchAt = 0;
+function hoverPopoversAllowed(): boolean {
+  if (Date.now() - lastTouchAt < 1500) return false;
+  return window.matchMedia?.('(hover: hover) and (pointer: fine)').matches ?? true;
+}
 
 /** Bind delegated event listeners on the file list container (once) */
 function ensureFileDelegation(container: HTMLElement): void {
   if (fileDelegationBound) return;
   fileDelegationBound = true;
 
+  const markTouch = (e: PointerEvent | TouchEvent) => {
+    if (!('pointerType' in e) || e.pointerType !== 'mouse') {
+      lastTouchAt = Date.now();
+      closeFilePopover();
+    }
+  };
+  container.addEventListener('touchstart', markTouch, { capture: true, passive: true });
+  container.addEventListener('pointerdown', markTouch, true);
+  // Any press outside an open popover closes it (also covers hybrid touch+mouse screens).
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (filePopover && !filePopover.contains(e.target as Node)) closeFilePopover();
+    },
+    true,
+  );
+
   // Delegated mouseenter/mouseleave for file popovers (use capture for mouseenter)
   container.addEventListener(
     'mouseenter',
     (e) => {
       const target = e.target as HTMLElement;
+      if (!hoverPopoversAllowed()) return;
       const item = target.closest('.file-item[data-type="file"]') as HTMLElement | null;
       if (!item) return;
-      if (target.closest('.file-print-btn, .file-queue-btn')) return;
+      if (target.closest('.file-print-btn, .file-queue-btn, .file-view-btn')) return;
       const fn = item.dataset.filename;
       if (!fn) return;
       const file = _fileMap.get(fn);
@@ -376,6 +494,23 @@ function ensureFileDelegation(container: HTMLElement): void {
       return;
     }
 
+    // Large 3D viewer (model-viewer.ts) — read-only, downloads the file
+    const viewBtn = target.closest('.file-view-btn') as HTMLElement | null;
+    if (viewBtn) {
+      e.stopPropagation();
+      const filename = (viewBtn.closest('.file-item') as HTMLElement | null)?.dataset.filename;
+      if (filename) {
+        const fullPath =
+          currentDir === '/' ? filename : currentDir.replace(/^\//, '') + '/' + filename;
+        const detail = _lastState?.lastFileDetail;
+        openModelViewer(fullPath, {
+          source: currentSource,
+          colorMap: detail?.filename === fullPath ? _lastState?.colorMap : undefined,
+        });
+      }
+      return;
+    }
+
     // Add to print queue (ELEG-35) — queues the file, never starts it
     const queueBtn = target.closest('.file-queue-btn') as HTMLElement | null;
     if (queueBtn) {
@@ -385,7 +520,20 @@ function ensureFileDelegation(container: HTMLElement): void {
       if (filename) {
         const fullPath =
           currentDir === '/' ? filename : currentDir.replace(/^\//, '') + '/' + filename;
-        void addToPrintQueue(fullPath, currentSource);
+        void addToPrintQueue(fullPath, currentSource, _fileMap.get(filename)?.print_time);
+      }
+      return;
+    }
+
+    // Phone: tapping a file opens the action sheet (the row's buttons are hidden there)
+    const fileRow = target.closest('.file-item[data-type="file"]') as HTMLElement | null;
+    if (fileRow && isPhone()) {
+      const filename = fileRow.dataset.filename;
+      const file = filename ? _fileMap.get(filename) : undefined;
+      if (filename && file) {
+        const fullPath =
+          currentDir === '/' ? filename : currentDir.replace(/^\//, '') + '/' + filename;
+        openFileSheet(file, fullPath);
       }
       return;
     }
@@ -520,6 +668,9 @@ export function handleThumbnailResponse(thumbnail: string | null): void {
  */
 let fileControls: ListControls<FileEntry> | null = null;
 
+/** Print-history index for the "Printed" filter and badges; refreshed on every render. */
+let _printed = new Map<string, PrintedInfo>();
+
 function ensureFileControls(): ListControls<FileEntry> {
   if (fileControls) return fileControls;
   fileControls = createListControls<FileEntry>({
@@ -531,6 +682,24 @@ function ensureFileControls(): ListControls<FileEntry> {
     // Folders first is a *grouping*, not a sort key: it holds whichever column is
     // active and in both directions, which is why it is not just another comparator.
     group: (file) => (file.type === 'folder' ? 0 : 1),
+    // Printed = completed at least once, per print history (1036). Hidden by default, so
+    // the list shows what is still to print. Folders are never filtered out.
+    selects: [
+      {
+        id: 'printed',
+        label: 'Printed',
+        defaultValue: 'hide',
+        options: [
+          { value: 'hide', label: 'hidden' },
+          { value: 'only', label: 'only' },
+        ],
+        match: (f, value) => {
+          if (f.type === 'folder') return true;
+          const done = (_printed.get(printedKey(f.filename))?.completed ?? 0) > 0;
+          return value === 'hide' ? !done : done;
+        },
+      },
+    ],
     columns: [
       { key: 'name', label: 'Name', value: (f) => f.filename },
       { key: 'size', label: 'Size', value: (f) => f.size, initialDirection: 'desc' },
@@ -564,6 +733,8 @@ export function renderFiles(state: PrinterState, client: CommandSender): void {
 
   // Sorted client-side over the whole listing: 1044 returns the directory in one
   // response and offers no ordering, so there is no server-side sort to ask for.
+  _printed = printedIndex(state.printHistory);
+  const printed = _printed;
   const sorted = controls.apply(files);
 
   if (!sorted.length) {
@@ -595,6 +766,8 @@ export function renderFiles(state: PrinterState, client: CommandSender): void {
       ? ' <span class="file-cache-marker" title="Cached on server">⚡</span>'
       : '';
 
+    const printedBadge = isFolder ? '' : renderPrintedBadge(printed.get(printedKey(file.filename)));
+
     let iconHtml: string;
     if (isFolder) {
       iconHtml = '📁';
@@ -613,7 +786,7 @@ export function renderFiles(state: PrinterState, client: CommandSender): void {
     html += `
       <div class="file-item ${isFolder ? 'file-item-folder' : ''}" data-filename="${escapeAttr(file.filename)}" data-type="${isFolder ? 'folder' : 'file'}">
         <div class="file-name-row">
-          <span class="file-name" title="${escapeAttr(file.filename)}">${escapeHtml(file.filename)}</span>${cacheMarker}
+          <span class="file-name" title="${escapeAttr(file.filename)}">${escapeHtml(file.filename)}</span>${cacheMarker}${printedBadge}
         </div>
         <div class="file-item-body">
           <div class="file-icon">${iconHtml}</div>
@@ -621,6 +794,7 @@ export function renderFiles(state: PrinterState, client: CommandSender): void {
             <div class="file-size">${meta}</div>
           </div>
           <div class="file-actions">
+            ${isFolder || !file.filename.toLowerCase().endsWith('.gcode') ? '' : `<button class="btn btn-sm btn-ghost file-view-btn" title="View in 3D" aria-label="View in 3D">🧊</button>`}
             ${isFolder ? '' : `<button class="btn btn-sm btn-ghost file-queue-btn" title="Add to print queue" aria-label="Add to print queue">＋</button>`}
             ${isFolder ? '' : `<button class="btn btn-sm btn-primary file-print-btn" title="Print">▶</button>`}
           </div>
@@ -640,6 +814,29 @@ export function renderFiles(state: PrinterState, client: CommandSender): void {
   // Fetch cached status and inline thumbnails asynchronously
   void fetchCachedStatus(sorted, client);
   fetchInlineThumbnails(sorted, client);
+}
+
+/** "Printed 2×" — or, never completed, how the last attempt ended. From print history. */
+function renderPrintedBadge(info: PrintedInfo | undefined): string {
+  if (!info) return '';
+  if (info.completed > 0) {
+    const when = info.lastCompleted
+      ? new Date(info.lastCompleted * 1000).toLocaleString([], {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      : '';
+    const title = `Printed ${info.completed}×${when ? ` — last ${when}` : ''}`;
+    return ` <span class="file-printed file-printed-ok" title="${escapeAttr(title)}">✓ Printed${info.completed > 1 ? ` ${info.completed}×` : ''}</span>`;
+  }
+  if (info.lastStatus === 'printing') {
+    return ' <span class="file-printed file-printed-now" title="Printing now">Printing</span>';
+  }
+  if (info.lastStatus === 'failed' || info.lastStatus === 'stopped') {
+    const label = info.lastStatus === 'failed' ? 'Failed' : 'Stopped';
+    return ` <span class="file-printed file-printed-bad" title="Never completed — last attempt ${label.toLowerCase()}">✗ ${label}</span>`;
+  }
+  return '';
 }
 
 let fileControlsBound = false;

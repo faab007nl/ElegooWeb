@@ -14,8 +14,8 @@ fans that single state stream out to every consumer:
 Printer MQTT ←→ MqttBridge (singleton) ←→ StateStore
                                              ↓
         ┌──────────┬──────────┬──────────────┼───────────┬──────────┐
-     WebSocket   REST API   /mcp          Moonraker   OctoPrint  Telegram
-    (browsers)  (+camera)  (MCP server)    (:7125)     (compat)    (bot)
+     WebSocket   REST API   /mcp          Moonraker   OctoPrint  Discord
+    (browsers)  (+camera)  (MCP server)    (:7125)     (compat)   (webhook)
 ```
 
 Work is tracked in the **ELEG** project of our own control-plane portal, reached over
@@ -67,7 +67,7 @@ pnpm gates --fix    # biome --write first, then the gates — commit what it rew
 ```
 
 `pnpm gates` is the one to run: `biome ci` (**non-writing**, as CI does it),
-`tsc` (the browser half), **`pnpm service:check`** (the server + telegram half),
+`tsc` (the browser half), **`pnpm service:check`** (the server half),
 **`knip`** (unreachable modules — ELEG-65), `vite build`, and `vitest run`. The
 individual scripts still exist for a tight inner
 loop; details, traps and the known gaps are in
@@ -89,7 +89,10 @@ Actions minutes (the private siblings do not, hence their self-hosted runners).
   sibling ANS repo's live-infrastructure boundary, and it is stricter here because
   the consequences are physical: `set_temperature` heats a real nozzle, `move` and
   `home` drive real motors into whatever is on the bed, `start_print` starts a
-  print, `emergency_stop` aborts someone's 14-hour job. Reads are fine and
+  print, `emergency_stop` aborts someone's 14-hour job. **The Tapo smart plug counts as
+  the printer**: `POST /api/power` and anything in `src/server/power-manager.ts` that
+  calls `setOn` cuts or restores mains power to it — reading the plug (`GET /api/power`)
+  is fine, switching it is operator work. Reads are fine and
   encouraged — `GET /api/health`, `/api/status`, `/api/metrics`, the MCP
   `printer://*` resources, `pnpm dev` against the live printer, watching the MQTT
   log. **Writes are for a human at the machine**, and that makes them *operator
@@ -161,7 +164,7 @@ Actions minutes (the private siblings do not, hence their self-hosted runners).
   in the only place agents look. Same for `README.md`'s environment-variable table
   when `src/server/config.ts` gains a key.
 - **Secrets stay server-side and out of git.** `PRINTER_PASSWORD`,
-  `TELEGRAM_BOT_TOKEN`, `AI_VLM_API_KEY` are read from the environment
+  `DISCORD_WEBHOOK_URL`, `TAPO_PASSWORD`, `AI_VLM_API_KEY` are read from the environment
   (`.env`, which is gitignored) at runtime — never hardcoded, never returned to the
   browser, never logged, and **placeholders only** in `.env.example`,
   `docker-compose.example.yml` and anything else committed. Mirrors the org
@@ -363,7 +366,7 @@ checkout.
 | MCP server (`/mcp`) | `src/server/mcp-server.ts` (documented in `MCP.md`) |
 | Moonraker / OctoPrint compat | `src/server/{moonraker-compat,moonraker-server,octoprint-compat}.ts` |
 | AI print monitor | `src/server/ai-monitor.ts` |
-| Telegram bot | `src/server/telegram.ts`, `src/server/allowlist.ts` |
+| Discord notifications | `src/server/discord.ts` |
 | Config / env parsing | `src/server/config.ts` |
 | Frontend entry | `src/main.ts`, `index.html` |
 | Frontend cards / views | `src/ui/*.ts` |

@@ -198,7 +198,7 @@ function drawHeader(doc: PDFKit.PDFDocument, report: PrintReport, pageW: number)
     .fontSize(10)
     .fillColor(COLORS.muted)
     .text(
-      `${formatDuration(report.duration)}  |  ${new Date(report.startedAt).toLocaleString()}`,
+      `${formatDuration(report.duration)}  |  ${new Date(report.startedAt).toLocaleString()}${energyText(report)}`,
       textX + badgeTextW + 10,
       badgeY + 3,
       { lineBreak: false },
@@ -714,6 +714,15 @@ function drawLineSeries(
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Formatting helpers
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+/** "  |  0.42 kWh, cost 0.13" — empty without a metering smart plug. */
+function energyText(report: PrintReport): string {
+  const e = report.energy;
+  if (!e) return '';
+  const cost = e.cost !== null ? `, cost ${e.cost.toFixed(2)}` : '';
+  const partial = e.coverage < 0.95 ? ' (partly measured)' : '';
+  return `  |  ${(e.wh / 1000).toFixed(2)} kWh${cost}${partial}`;
+}
 
 function formatDuration(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;

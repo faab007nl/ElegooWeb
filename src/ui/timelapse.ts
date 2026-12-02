@@ -113,7 +113,10 @@ export function renderTimelapse(state: PrinterState): void {
     // Status 2 = already exported (has URL), status 1 = captured but needs export
     const isExported = status === STATUS_EXPORTED && videoUrl;
     const actionBtn = isExported
-      ? `<button class="btn btn-sm btn-primary timelapse-play-btn" data-url="${escapeAttr(videoUrl)}">▶ Play</button>`
+      ? `<div class="timelapse-actions">
+          <button class="btn btn-sm btn-primary timelapse-play-btn" data-url="${escapeAttr(videoUrl)}">▶ Play</button>
+          <a class="btn btn-sm btn-ghost timelapse-download-btn" href="${escapeAttr(timelapseVideoSrc(videoUrl, true))}" download title="Download MP4">⬇ Download</a>
+        </div>`
       : `<button class="btn btn-sm btn-ghost timelapse-export-btn" data-url="${escapeAttr(videoUrl || name)}">⬆ Export</button>`;
 
     html += `
@@ -156,6 +159,11 @@ function _formatDuration(seconds: number): string {
   return h > 0 ? `${h}h${m}m` : `${m}m`;
 }
 
+/** Through the service (ELEG-114); `download` asks it for Content-Disposition: attachment. */
+function timelapseVideoSrc(url: string, download: boolean): string {
+  return `/api/timelapse/video?url=${encodeURIComponent(url)}${download ? '&download=1' : ''}`;
+}
+
 export function showTimelapsePlayer(url: string): void {
   const player = $('timelapse-player') as HTMLVideoElement;
   const container = $('timelapse-player-wrap');
@@ -163,7 +171,7 @@ export function showTimelapsePlayer(url: string): void {
 
   // Through the service, not the printer: the browser may not be able to reach the printer
   // at all (reverse proxy, off the LAN). Relative, like the other /api/ fetches (ELEG-114).
-  player.src = `/api/timelapse/video?url=${encodeURIComponent(url)}`;
+  player.src = timelapseVideoSrc(url, false);
   container.classList.remove('hidden');
   player.play().catch(() => {});
 }

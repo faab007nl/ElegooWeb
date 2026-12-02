@@ -26,7 +26,13 @@ export {
 } from './timelapse';
 export { renderGcodePreview, bindGcodePreviewControls, loadGcode } from './gcode-preview';
 export { renderLayerTimeChart } from './layer-chart';
-export { handleAIAnalysis, handleAIAlert, renderAIPanel, updateAIStatus } from './ai-panel';
+export {
+  handleAIAnalysis,
+  handleAIAlert,
+  handleBudgetWarning,
+  renderAIPanel,
+  updateAIStatus,
+} from './ai-panel';
 export {
   openSettings,
   applyCardLayout,
@@ -37,6 +43,9 @@ export {
 export { handleEventLog, loadEventLogHistory, renderEventLog } from './event-log';
 export {
   renderPrintHistory,
+  continueClearAll,
+  isClearingHistory,
+  cancelClearAll,
   bindHistoryControls,
   setHistoryClient,
   requestHistory,

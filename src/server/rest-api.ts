@@ -11,7 +11,7 @@
  *   GET /api/health    — Service health check (incl. the deployed build stamp)
  *   GET /api/files/download — Proxy file download from printer
  *   POST /api/files/upload  — Proxy file upload to printer (chunked PUT)
- *   GET /api/timelapse/video?url=<timelapse_url> — Stream a timelapse video from the printer
+ *   GET /api/timelapse/video?url=<timelapse_url>[&download=1] — Stream (or download) a timelapse video from the printer
  *                              (host is always the configured printer; Range passthrough)
  */
 
@@ -395,7 +395,7 @@ async function doFetch(cameraUrl: string): Promise<Buffer | null> {
   }
 }
 
-/** Shared snapshot fetcher — used by both REST API, Telegram, and AI monitor.
+/** Shared snapshot fetcher — used by the REST API and the AI monitor.
  *  Prefers the cached frame from the active MJPEG fan-out stream (zero-cost).
  *  Only falls back to a dedicated HTTP fetch if no recent frame is available. */
 /** Check actual camera stream health (fresh cached frame or active upstream). */
@@ -568,7 +568,7 @@ export function resetCameraForPrinterSwitch(config: ServiceConfig): void {
   }
 }
 
-function addStreamClient(res: ServerResponse, config: ServiceConfig): void {
+export function addStreamClient(res: ServerResponse, config: ServiceConfig): void {
   res.writeHead(200, {
     'Content-Type': `multipart/x-mixed-replace; boundary=${MJPEG_BOUNDARY}`,
     'Cache-Control': 'no-cache, no-store',
@@ -775,6 +775,15 @@ export function createRestRouter(
   /** `/api/printers` — connection presets (ELEG-95); see connection-presets.ts. */
   presetsHandler?: ((req: IncomingMessage, res: ServerResponse) => boolean) | null,
   printQueue?: PrintQueue | null,
+  /** `/api/config/discord*` — notification preferences; see discord-settings.ts. */
+  discordHandler?: ((req: IncomingMessage, res: ServerResponse) => boolean) | null,
+  /** `/api/shares*` — camera share links; see share-links.ts. */
+  sharesHandler?: ((req: IncomingMessage, res: ServerResponse) => boolean) | null,
+  /** `/api/spools*` — spool inventory; see spool-manager.ts. */
+  spoolsHandler?: ((req: IncomingMessage, res: ServerResponse) => boolean) | null,
+  /** `/api/schedule*`, `/api/scheduled-start*`, `/api/power*` — print-schedule.ts,
+   *  scheduled-start.ts, power-manager.ts. */
+  scheduleHandler?: ((req: IncomingMessage, res: ServerResponse) => boolean) | null,
 ) {
   overlayStore = store;
   if (bridge) _bridge = bridge;
@@ -797,6 +806,17 @@ export function createRestRouter(
     }
 
     if (presetsHandler && url.startsWith('/api/printers') && presetsHandler(req, res)) return;
+    if (discordHandler && url.startsWith('/api/config/discord') && discordHandler(req, res)) return;
+    if (sharesHandler && url.startsWith('/api/shares') && sharesHandler(req, res)) return;
+    if (spoolsHandler && url.startsWith('/api/spools') && spoolsHandler(req, res)) return;
+    if (
+      scheduleHandler &&
+      (url.startsWith('/api/schedule') ||
+        url.startsWith('/api/scheduled-start') ||
+        url.startsWith('/api/power')) &&
+      scheduleHandler(req, res)
+    )
+      return;
 
     // Print queue (ELEG-35) — after the CORS block so it gets the same policy.
     if (printQueue && handlePrintQueueRequest(req, res, printQueue)) return;
@@ -921,48 +941,6 @@ export function createRestRouter(
       }
       addOverlayClient(res, config);
       return;
-    }
-
-    // Telegram config — GET (read) and POST (update progress interval)
-    if (url === '/api/config/telegram') {
-      if (req.method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            enabled: config.telegramEnabled,
-            chatId: config.telegramChatId ? config.telegramChatId.slice(0, 4) + '...' : '',
-            progressInterval: config.progressInterval,
-          }),
-        );
-        return;
-      }
-      if (req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: Buffer) => {
-          body += chunk.toString();
-        });
-        req.on('end', () => {
-          try {
-            const data = JSON.parse(body) as { progressInterval?: number };
-            if (
-              typeof data.progressInterval === 'number' &&
-              data.progressInterval >= 5 &&
-              data.progressInterval <= 50
-            ) {
-              (config as { progressInterval: number }).progressInterval = data.progressInterval;
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ ok: true, progressInterval: config.progressInterval }));
-            } else {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ error: 'Invalid progressInterval (5-50)' }));
-            }
-          } catch {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Invalid JSON' }));
-          }
-        });
-        return;
-      }
     }
 
     // AI label config — GET (read) POST (update) DELETE (reset to defaults)
@@ -1254,7 +1232,7 @@ export function createRestRouter(
         res.end(JSON.stringify({ error: target.error }));
         return;
       }
-      proxyTimelapseVideo(req, res, config, target);
+      proxyTimelapseVideo(req, res, config, target, params.get('download') === '1');
       return;
     }
 
@@ -1482,7 +1460,8 @@ export function createRestRouter(
         res.end('Not found');
         return;
       }
-      const parts = url.slice('/api/reports/'.length).split('/');
+      // Path only: `/api/reports/<id>/pdf?inline=1` must still be the `pdf` action.
+      const parts = url.split('?')[0].slice('/api/reports/'.length).split('/');
       const reportId = decodeURIComponent(parts[0]);
       const action = parts[1];
 
@@ -1508,9 +1487,12 @@ export function createRestRouter(
               join(config.dataDir, 'reports'),
             );
             const safeName = report.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+            // `?inline=1` lets the browser show it (the report viewer); default downloads.
+            const inline = new URL(url, 'http://localhost').searchParams.get('inline') === '1';
             res.writeHead(200, {
               'Content-Type': 'application/pdf',
-              'Content-Disposition': `attachment; filename="report-${safeName}.pdf"`,
+              'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="report-${safeName}.pdf"`,
+              'Cache-Control': 'no-store',
               'Content-Length': pdf.length,
             });
             res.end(pdf);
@@ -1724,7 +1706,17 @@ function proxyTimelapseVideo(
   res: ServerResponse,
   config: ServiceConfig,
   target: TimelapseUpstream,
+  asAttachment: boolean,
 ): void {
+  // The printer's web server does not serve `video/…` as a static path (404). Like gcode
+  // downloads, it goes through `/download?X-Token=…&file_name=<the url as reported>` —
+  // verified against a CC2: `file_name=video/<name>.mp4` returns the MP4 (200, full body,
+  // Range ignored). `target.path` is percent-encoded, so decode it back to the file name.
+  const pathOnly = target.path.split('?')[0];
+  const fileName = decodeURIComponent(pathOnly).replace(/^\/+/, '');
+  const upstreamPath = `/download?X-Token=${encodeURIComponent(config.printerPassword)}&file_name=${encodeURIComponent(fileName)}`;
+  const baseName = fileName.split('/').pop() || 'timelapse.mp4';
+
   const headers: Record<string, string> = {};
   const range = req.headers.range;
   if (typeof range === 'string') headers.Range = range;
@@ -1745,10 +1737,14 @@ function proxyTimelapseVideo(
     {
       hostname: config.printerIp,
       port: target.port,
-      path: target.path,
+      path: upstreamPath,
       method: 'GET',
       headers,
       timeout: 15_000,
+      // The printer's libhv sends both Content-Length and Transfer-Encoding: chunked —
+      // invalid HTTP that Node's strict parser rejects ("Parse Error: Transfer-Encoding
+      // can't be present with Content-Length"). Same workaround as the file download.
+      insecureHTTPParser: true,
     },
     (up) => {
       const status = up.statusCode ?? 502;
@@ -1757,15 +1753,20 @@ function proxyTimelapseVideo(
         fail(status === 404 ? 404 : 502, `Printer returned ${status}`);
         return;
       }
-      const out: Record<string, string | number> = {
-        'Accept-Ranges': String(up.headers['accept-ranges'] || 'bytes'),
-        'Cache-Control': 'no-store',
-      };
+      // The printer ignores Range (always 200 + full body), so only claim range support
+      // when it does; otherwise the browser would expect a 206 it never gets.
+      const out: Record<string, string | number> = { 'Cache-Control': 'no-store' };
+      if (up.headers['accept-ranges']) out['Accept-Ranges'] = String(up.headers['accept-ranges']);
       const ct = String(up.headers['content-type'] || '').toLowerCase();
       out['Content-Type'] = ct.startsWith('video/') ? ct : 'video/mp4';
       if (up.headers['content-length'])
         out['Content-Length'] = String(up.headers['content-length']);
       if (up.headers['content-range']) out['Content-Range'] = String(up.headers['content-range']);
+      if (asAttachment) {
+        const ascii = baseName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+        out['Content-Disposition'] =
+          `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(baseName)}`;
+      }
       res.writeHead(status, out);
       up.pipe(res);
       up.on('error', () => res.destroy());

@@ -4,6 +4,7 @@ import { $, escapeHtml, escapeAttr, formatTime } from './helpers';
 import { toast } from './toast';
 import { type ListControls, createListControls } from './list-controls';
 import { nonZero, spanSeconds } from './list-sort';
+import { confirmDialog } from './confirm-dialog';
 
 let historyClient: CommandSender | null = null;
 
@@ -114,7 +115,7 @@ export function renderPrintHistory(state: PrinterState): void {
       // A record with no task_id cannot be addressed by 1038, so it gets no button
       // rather than one that silently does nothing.
       const deleteBtn = item.uuid
-        ? `<button class="btn btn-sm btn-ghost history-delete-btn" data-task-id="${escapeAttr(item.uuid)}" data-filename="${escapeAttr(item.filename)}" title="Delete this entry from the printer">🗑</button>`
+        ? `<button class="btn btn-sm btn-ghost history-delete-btn" data-task-id="${escapeAttr(item.uuid)}" data-filename="${escapeAttr(item.filename)}" title="Delete this entry from the printer" aria-label="Delete this entry from the printer"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg></button>`
         : '';
 
       return `<div class="history-entry">
@@ -143,12 +144,72 @@ function updateHistoryTotal(state: PrinterState): void {
   }
 }
 
+/**
+ * Clear-all state. 1038 takes a list, so one request covers everything 1036 returned;
+ * if the printer reports more than it listed, the 1036 refresh after the delete shows
+ * the rest and `continueClearAll` sends another round (bounded).
+ */
+let clearAllRounds = 0;
+const MAX_CLEAR_ROUNDS = 5;
+
+/** True while a clear-all is in flight, so the 1038 toast can say so. */
+export function isClearingHistory(): boolean {
+  return clearAllRounds > 0;
+}
+
+function sendClearRound(state: PrinterState): boolean {
+  const ids = state.printHistory.map((h) => h.uuid).filter((id): id is string => !!id);
+  if (!ids.length || !historyClient) return false;
+  clearAllRounds++;
+  historyClient.sendCommand(1038, { list: ids });
+  return true;
+}
+
+/** Called after each 1036 response: finish or continue a clear-all. */
+export function continueClearAll(state: PrinterState): void {
+  if (!clearAllRounds) return;
+  if (!state.printHistory.length || clearAllRounds >= MAX_CLEAR_ROUNDS) {
+    if (state.printHistory.length) {
+      toast(`${state.printHistory.length} history entries could not be deleted`, 'warning');
+    } else {
+      toast('Print history cleared', 'success');
+    }
+    clearAllRounds = 0;
+    return;
+  }
+  if (!sendClearRound(state)) clearAllRounds = 0;
+}
+
+/** Abandon a clear-all (the printer refused a round). */
+export function cancelClearAll(): void {
+  clearAllRounds = 0;
+}
+
 export function bindHistoryControls(): void {
   $('btn-history-refresh').addEventListener('click', () => requestHistory());
 
+  $('btn-history-clear').addEventListener('click', async () => {
+    const state = lastHistoryState;
+    if (!state || !historyClient) return;
+    const count = state.printHistoryTotal || state.printHistory.length;
+    if (!state.printHistory.some((h) => h.uuid)) {
+      toast('No history entries to clear — try Refresh first', 'info');
+      return;
+    }
+    const ok = await confirmDialog({
+      title: `Delete all ${count} history entries?`,
+      message:
+        'They are removed from the printer, with their timelapse records. This cannot be undone.',
+      confirmLabel: 'Delete all',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    if (sendClearRound(state)) toast('Clearing print history…', 'info');
+  });
+
   // Delegated, because the list is re-rendered on every 1036 response and per-row
   // listeners would be rebound each time.
-  $('print-history-entries').addEventListener('click', (e) => {
+  $('print-history-entries').addEventListener('click', async (e) => {
     const btn = (e.target as HTMLElement).closest('.history-delete-btn') as HTMLElement | null;
     if (!btn) return;
     const taskId = btn.dataset.taskId;
@@ -157,13 +218,13 @@ export function bindHistoryControls(): void {
     const name = btn.dataset.filename || 'this entry';
     // The record is destroyed on the printer, not hidden here — same shape as the file
     // delete in files.ts, and equally irreversible.
-    if (
-      !confirm(
-        `Delete the history entry for ${name}?\n\nThis removes it from the printer and cannot be undone.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmDialog({
+      title: 'Delete history entry?',
+      message: `${name}\nThis removes it from the printer and cannot be undone.`,
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok || !historyClient) return;
 
     // Method 1038 (HistoryDelete) takes a list of task ids. NOT 1049 — that is
     // UpdateToken, and sending it here would have written the printer's auth token

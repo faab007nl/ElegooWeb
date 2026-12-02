@@ -35,6 +35,8 @@ export interface QueueItem {
   filename: string;
   source: QueueSource;
   addedAt: number;
+  /** Slicer print-time estimate (s), when the adder knew it — for the queue's times. */
+  printTimeSec?: number;
 }
 
 /** A job the queue dispatched and has not yet seen end. */

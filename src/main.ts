@@ -1,3 +1,5 @@
+import { bindModelViewerExpand } from './ui/model-viewer';
+import { initRowSheets } from './ui/action-sheet';
 import { WsClient } from './ws-client';
 import { PrinterState } from './printer-state';
 import { LogStore } from './log-store';
@@ -27,6 +29,7 @@ import {
   fetchTimeout,
   handleAIAnalysis,
   handleAIAlert,
+  handleBudgetWarning,
   updateAIStatus,
   applyCardLayout,
   switchToTab,
@@ -38,6 +41,9 @@ import {
   loadEventLogHistory,
   toggleCameraOverlay,
   renderPrintHistory,
+  continueClearAll,
+  isClearingHistory,
+  cancelClearAll,
   bindHistoryControls,
   setHistoryClient,
   requestHistory,
@@ -62,10 +68,28 @@ import {
 } from './ui/print-queue';
 import { installThumbnailFallback } from './ui/helpers';
 import { initTheme } from './ui/theme';
-import { maybeAlertForEvent } from './ui/alert-sound';
-import { maybeNotifyForEvent } from './ui/notify-desktop';
 import { startTimestampTicker } from './ui/relative-time';
+import { startHeaderClock } from './ui/header-clock';
+import { initPower, onPowerEvent, onPowerStatus } from './ui/power';
 import { createFocusTrap } from './ui/focus-trap';
+import { initMobileNav } from './ui/mobile-nav';
+import { openShareDialog } from './ui/share-dialog';
+import {
+  initSchedule,
+  initScheduledStart,
+  onScheduleEvent,
+  onScheduleStatus,
+  onScheduledStart,
+  setSchedulePrinting,
+} from './ui/print-schedule';
+import {
+  initSpools,
+  setSpoolsSnapshot,
+  onSpoolAlert,
+  onSpoolAms,
+  updateSpoolsPrinterState,
+} from './ui/spools';
+import { loadUISettings, saveUISettings } from './ui/ui-settings';
 import type { PrinterStatus, PrinterAttributes, CanvasInfo, FileEntry } from './types';
 import {
   COMMAND_METHOD_NAMES,
@@ -73,6 +97,7 @@ import {
   describeCommandError,
   type CommandOutcome,
 } from './types';
+import { confirmDialog } from './ui/confirm-dialog';
 
 const state = new PrinterState();
 const logStore = new LogStore();
@@ -152,6 +177,11 @@ function scheduleRender(): void {
       renderHeader(state);
       renderDashboard(state, client);
       renderCanvas(state);
+      updateSpoolsPrinterState(state);
+      setSchedulePrinting(
+        state.status?.machine_status?.status === 2,
+        state.status?.print_status?.remaining_time_sec ?? null,
+      );
       renderSystemInfo(state);
       renderTimelapse(state);
       renderGcodePreview(state);
@@ -202,6 +232,10 @@ function showDashboard(): void {
     setCanvasClient(client!);
     setTimelapseClient(client!);
     setHistoryClient(client!);
+    initSpools(client!);
+    void initSchedule();
+    void initPower();
+    void initScheduledStart();
     setMaintenanceClient(client!);
     $('timelapse-refresh').addEventListener('click', () => requestTimelapseList());
     bindHistoryControls();
@@ -209,6 +243,8 @@ function showDashboard(): void {
     bindReportControls();
     bindPrintQueue(client!, state);
     bindGcodePreviewControls();
+    bindModelViewerExpand();
+    initRowSheets();
     bindDebugPanel();
     bindKeyboardShortcuts();
     $('timelapse-close').addEventListener('click', () => {
@@ -218,7 +254,13 @@ function showDashboard(): void {
       $('timelapse-player-wrap').classList.add('hidden');
     });
     $('btn-reset-layer-data').addEventListener('click', async () => {
-      if (!confirm('Reset all layer duration data?')) return;
+      const ok = await confirmDialog({
+        title: 'Reset layer data?',
+        message: 'All recorded layer durations are deleted.',
+        confirmLabel: 'Reset',
+        tone: 'danger',
+      });
+      if (!ok) return;
       try {
         const res = await fetchTimeout('/api/layer-data', { method: 'DELETE' });
         if (res.ok) {
@@ -232,49 +274,105 @@ function showDashboard(): void {
     });
     initCharts(chartStore);
 
-    // Camera click-to-expand
+    // Camera fullscreen. The whole `#camera-wrap` goes fullscreen, so the status overlay
+    // (drawn as HTML inside it) comes along. Browsers without element fullscreen — iPhone
+    // Safari — get a CSS fallback that pins the wrap over the page instead.
     const cameraWrap = $('camera-wrap');
-    const cameraModal = $('camera-modal');
-    const cameraModalImg = $('camera-modal-img') as HTMLImageElement;
     const cameraFeed = $('camera-feed') as HTMLImageElement;
-    // ELEG-41. The overlay covers the dashboard but the dashboard stays interactive, so
-    // without a trap Tab walks focus onto the move, temperature and stop controls the
-    // user cannot see — controls that drive a physical machine. The trap also owns
-    // Escape and restores focus to the opener on close.
+    const fullscreenBtn = $('camera-fullscreen-btn');
+    // ELEG-41. The pseudo-fullscreen covers the dashboard but the dashboard stays
+    // interactive, so without a trap Tab walks focus onto controls the user cannot see —
+    // controls that drive a physical machine. The trap also owns Escape and restores focus.
     let releaseCameraTrap: (() => void) | null = null;
 
-    const closeModal = () => {
-      // Guard: the click handler on the overlay fires for the close button too, so this
-      // can run twice. Releasing a trap twice would restore focus to the wrong element.
-      if (cameraModal.classList.contains('hidden')) return;
-      cameraModal.classList.add('hidden');
-      cameraModalImg.src = '';
+    // Feed state comes from updateCamera(): `src` set and the img not `.hidden`. (An
+    // earlier check also required `alt !== 'Camera off'`, but nothing ever changed the
+    // alt, so the check was always false and fullscreen silently did nothing.)
+    const cameraHasFeed = () =>
+      !!cameraFeed.getAttribute('src') && !cameraFeed.classList.contains('hidden');
+
+    const exitPseudoFullscreen = () => {
+      if (!cameraWrap.classList.contains('camera-pseudo-fs')) return;
+      cameraWrap.classList.remove('camera-pseudo-fs');
+      document.body.classList.remove('camera-fs-lock');
       releaseCameraTrap?.();
       releaseCameraTrap = null;
     };
 
-    cameraWrap.addEventListener('click', () => {
-      if (!cameraFeed.src || cameraFeed.alt === 'Camera off') return;
-      cameraModalImg.src = cameraFeed.src;
-      cameraModal.classList.remove('hidden');
-      // Created after `.hidden` is removed: the trap reads the focusable children, and
-      // this repo's `.hidden` class is one of the things it treats as not focusable.
-      releaseCameraTrap = createFocusTrap(cameraModal, { onEscape: closeModal });
-    });
+    const isCameraFullscreen = () =>
+      document.fullscreenElement === cameraWrap ||
+      cameraWrap.classList.contains('camera-pseudo-fs');
 
-    $('camera-modal-close').addEventListener('click', (e) => {
+    const enterCameraFullscreen = () => {
+      if (!cameraHasFeed() || isCameraFullscreen()) return;
+      if (cameraWrap.requestFullscreen && document.fullscreenEnabled) {
+        cameraWrap.requestFullscreen().catch(() => {
+          /* refused (e.g. not from a user gesture) — nothing else to do */
+        });
+        return;
+      }
+      cameraWrap.classList.add('camera-pseudo-fs');
+      document.body.classList.add('camera-fs-lock');
+      releaseCameraTrap = createFocusTrap(cameraWrap, { onEscape: exitPseudoFullscreen });
+    };
+
+    const exitCameraFullscreen = () => {
+      if (document.fullscreenElement === cameraWrap) {
+        document.exitFullscreen().catch(() => {});
+      }
+      exitPseudoFullscreen();
+    };
+
+    fullscreenBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      closeModal();
+      if (isCameraFullscreen()) exitCameraFullscreen();
+      else enterCameraFullscreen();
     });
-    cameraModal.addEventListener('click', closeModal);
+    cameraWrap.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('#camera-fs-exit')) return;
+      if (isCameraFullscreen()) exitCameraFullscreen();
+      else enterCameraFullscreen();
+    });
+    $('camera-fs-exit').addEventListener('click', (e) => {
+      e.stopPropagation();
+      exitCameraFullscreen();
+    });
+    document.addEventListener('fullscreenchange', () => {
+      const on = document.fullscreenElement === cameraWrap;
+      cameraWrap.classList.toggle('camera-native-fs', on);
+      fullscreenBtn.setAttribute('aria-pressed', String(on));
+    });
 
-    // Camera expand toggle
+    // AMS card → Filament tab (spool management)
+    $('canvas-filament-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchToTab('tools');
+      window.scrollTo({ top: 0 });
+    });
+
+    $('camera-share-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      openShareDialog();
+    });
+
+    // Camera expand toggle — remembered across reloads in ui-settings.
     const cameraCard = $('camera-card');
     const expandBtn = $('camera-expand-btn');
+    const applyCameraExpanded = (expanded: boolean) => {
+      cameraCard.classList.toggle('camera-expanded', expanded);
+      expandBtn.classList.toggle('active', expanded);
+      expandBtn.setAttribute('aria-pressed', String(expanded));
+      const label = expanded ? 'Shrink to normal size' : 'Expand to full width';
+      expandBtn.title = label;
+      expandBtn.setAttribute('aria-label', label);
+      expandBtn.querySelector('use')?.setAttribute('href', expanded ? '#i-collapse' : '#i-expand');
+    };
+    applyCameraExpanded(loadUISettings().cameraExpanded);
     expandBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const expanded = cameraCard.classList.toggle('camera-expanded');
-      expandBtn.textContent = expanded ? '⤡ Collapse' : '⤢ Expand';
+      const expanded = !cameraCard.classList.contains('camera-expanded');
+      applyCameraExpanded(expanded);
+      saveUISettings({ cameraExpanded: expanded });
     });
 
     // Camera overlay toggle
@@ -571,6 +669,11 @@ function connectToService(): void {
           } else {
             toast('Timelapse export started — video will be generated', 'info');
           }
+          // The printer encodes in the background and only print history (1036) says
+          // when it is done, so re-read it a few times; the row flips to Play/Download.
+          for (const delay of [10_000, 30_000, 60_000, 120_000]) {
+            setTimeout(requestTimelapseList, delay);
+          }
         } else if (classifyCommandOutcome(err1051) === 'busy') {
           toast('Cannot export timelapse — printer is busy. Try when idle.', 'warning');
           requestAnimationFrame(() => renderTimelapse(state));
@@ -605,15 +708,18 @@ function connectToService(): void {
           | undefined;
         const code = result?.error_code as number | undefined;
         if (classifyCommandOutcome(code) === 'ok') {
-          toast('History entry deleted', 'success');
+          // A clear-all reports once, after the refresh shows the list empty.
+          if (!isClearingHistory()) toast('History entry deleted', 'success');
         } else if (classifyCommandOutcome(code) === 'busy') {
           toast('Cannot delete — printer is busy. Try again in a moment.', 'warning');
         } else {
           toast(`Delete failed: ${describeCommandError(code)}`, 'error');
         }
+        if (classifyCommandOutcome(code) !== 'ok') cancelClearAll();
         requestHistory();
       }
       if (method === 1036) {
+        continueClearAll(state);
         requestAnimationFrame(() => renderPrintHistory(state));
         requestAnimationFrame(() => renderTimelapse(state));
       }
@@ -666,6 +772,9 @@ function connectToService(): void {
     onAIAlert(data) {
       handleAIAlert(data);
     },
+    onAIBudget(data) {
+      handleBudgetWarning(data);
+    },
     onAIChartData(t, motion, scores) {
       chartStore.pushPoint(t, {
         ai_motion: motion,
@@ -678,11 +787,6 @@ function connectToService(): void {
     },
     onEventLog(entry) {
       handleEventLog(entry);
-      // ELEG-46 / ELEG-84. This is the LIVE event path; `loadEventLogHistory` below
-      // restores the history on connect and deliberately does NOT sound or notify, so
-      // reconnecting never replays either for a print that finished an hour ago.
-      maybeAlertForEvent(entry.event);
-      maybeNotifyForEvent(entry.event);
     },
     onLayerTime(entry) {
       state.addLayerTime(entry);
@@ -696,6 +800,32 @@ function connectToService(): void {
     },
     onPrintQueue(queue) {
       handlePrintQueueUpdate(queue);
+    },
+    onSpools(data) {
+      setSpoolsSnapshot(data);
+      scheduleRender();
+    },
+    onSpoolAlert(data) {
+      onSpoolAlert(data);
+    },
+    onSpoolAms(data) {
+      onSpoolAms(data);
+      scheduleRender();
+    },
+    onSchedule(status) {
+      onScheduleStatus(status);
+    },
+    onScheduleEvent(data) {
+      onScheduleEvent(data);
+    },
+    onScheduledStart(status) {
+      onScheduledStart(status);
+    },
+    onPower(status) {
+      onPowerStatus(status);
+    },
+    onPowerEvent(data) {
+      onPowerEvent(data);
     },
     onZoneChange(data) {
       state.zones.previous = data.from as typeof state.zones.current;
@@ -736,6 +866,7 @@ initTheme();
 // re-render the logs, so the auto-scroll, the pause button and expanded rows are all
 // unaffected. A no-op while the setting is off.
 startTimestampTicker();
+startHeaderClock();
 
 // Auto-connect on page load
 connectToService();
@@ -778,6 +909,17 @@ document.querySelectorAll('.main-tab').forEach((btn) => {
 
 // Apply saved card layout
 applyCardLayout();
+initMobileNav();
+
+// Sign-out controls appear only when the service has authentication enabled.
+fetch('/api/auth/status', { cache: 'no-store' })
+  .then((r) => (r.ok ? r.json() : null))
+  .then((s: { enabled?: boolean } | null) => {
+    if (!s?.enabled) return;
+    document.getElementById('logout-btn')?.classList.remove('hidden');
+    document.getElementById('mobile-logout')?.classList.remove('hidden');
+  })
+  .catch(() => {});
 
 // ---- Sidebar resize handle ----
 {

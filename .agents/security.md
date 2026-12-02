@@ -2,9 +2,20 @@
 
 Start from the accurate statement, because every design decision here follows from it:
 
-> **The service has no authentication.** Not a password, not an API key, not a session.
-> Every REST endpoint, the WebSocket, `/mcp`, the Moonraker layer and the OctoPrint
-> layer answer any request that reaches the port.
+> **Authentication is optional and off by default.** With `AUTH_PASSWORD` unset — the
+> default, and how a LAN install behaves — every REST endpoint, the WebSocket, `/mcp`,
+> the Moonraker layer and the OctoPrint layer answer any request that reaches the port.
+>
+> With `AUTH_PASSWORD` set (`src/server/auth.ts`), both HTTP servers and both WebSocket
+> servers require either the dashboard's signed session cookie (HttpOnly, SameSite=Lax,
+> Secure over https) or `AUTH_API_KEY` in `X-Api-Key` / `Authorization: Bearer`. The only
+> open paths are `/login`, `/logout`, `/api/auth/status`, the static bundle and PWA files,
+> `/api/health` from loopback without proxy headers, and `/share/<token>` camera links
+> (`share-links.ts`: camera + progress only, 256-bit tokens stored hashed, expire by time
+> or at the end of the print, revocable). Failed logins are rate-limited
+> per client and globally. HTTPS is not provided by the service — terminate it in front.
+>
+> The rest of this document describes the unauthenticated case, which is still the default.
 
 That is not a bug report, it is the current design — the service was written for a
 trusted LAN. It becomes a serious problem the moment the port is reachable from
@@ -26,7 +37,8 @@ Not just read. The control surface is complete:
 | `POST /mcp` | yes | `set_temperature`, `fan`, `led`, `home`, `move`, `start_print`, `pause_print`, `resume_print`, `stop_print`, **`emergency_stop`** |
 | `/api/*` | yes | printer commands, file upload, camera snapshot/stream, print reports, the print queue's `start-next` (ELEG-35) |
 | `/moonraker/*` and the dedicated `:7125` server | yes | the same class of control, in Moonraker's vocabulary |
-| `/octoprint/*` | yes | OctoPrint's job + control endpoints |
+| `/octoprint/*` | yes | OctoPrint's job + control endpoints, and G-code upload (+ optional start) at `/octoprint/api/files/local` — reachable on 443 through the tunnel. A *slicer-only* API key (Settings → API keys, `api-keys.ts`) is limited to this, `/moonraker/*` and `:7125` |
+| `/spoolman/api/v1/*` | read only | the spool inventory as a Spoolman API (`spoolman-api.ts`) for OrcaSlicer's Spooler plugin; writes answer 403. Keys arrive as HTTP Basic passwords here (`https://user:<key>@host/spoolman`), so a key in that address grants what its scope grants — use a *slicer-only* key |
 | `/ws` | yes | live state, and command frames |
 
 **Connection presets (ELEG-95) are the one write that is off by default.** `POST

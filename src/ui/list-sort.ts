@@ -184,3 +184,49 @@ export function spanSeconds(
 export function directionIndicator(dir: SortDirection): string {
   return dir === 'asc' ? '↑' : '↓';
 }
+
+/** How often a file has been printed, from print history (1036). */
+export interface PrintedInfo {
+  /** Completed prints. */
+  completed: number;
+  /** End time (epoch s) of the latest completed print, 0 if none. */
+  lastCompleted: number;
+  /** Status of the most recent attempt of any kind ('completed', 'failed', 'stopped', …). */
+  lastStatus: string;
+}
+
+/**
+ * Index print history by file **base name**: the history's `task_name` and the file
+ * list's `filename` are not reliably the same form (one may carry a folder path), and a
+ * base name is what both always share. Keys are lower-cased.
+ */
+export function printedIndex(
+  history: ReadonlyArray<{
+    filename: string;
+    status: string;
+    begin_time: number;
+    end_time: number;
+  }>,
+): Map<string, PrintedInfo> {
+  const out = new Map<string, PrintedInfo & { lastAt: number }>();
+  for (const h of history) {
+    const key = printedKey(h.filename);
+    if (!key) continue;
+    const at = h.end_time || h.begin_time || 0;
+    const e = out.get(key) ?? { completed: 0, lastCompleted: 0, lastStatus: '', lastAt: -1 };
+    if (h.status === 'completed') {
+      e.completed++;
+      e.lastCompleted = Math.max(e.lastCompleted, at);
+    }
+    if (at >= e.lastAt) {
+      e.lastAt = at;
+      e.lastStatus = h.status;
+    }
+    out.set(key, e);
+  }
+  return out;
+}
+
+export function printedKey(filename: string): string {
+  return (filename.split('/').pop() ?? '').trim().toLowerCase();
+}

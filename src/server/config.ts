@@ -1,6 +1,6 @@
+import type { AuthSettings } from './auth.js';
 import 'dotenv/config';
 import { CONNECTION_PRESETS_API_ENV } from '../types.js';
-import { parseAllowedChatIds } from './allowlist.js';
 import { type CorsPolicy, parseCorsPolicy } from './cors.js';
 
 export interface ServiceConfig {
@@ -32,12 +32,19 @@ export interface ServiceConfig {
   /** Cross-origin policy for every HTTP surface; defaults to same-origin (ELEG-24) */
   corsPolicy: CorsPolicy;
 
-  // Telegram (optional)
-  telegramEnabled: boolean;
-  telegramToken: string;
-  telegramChatId: string;
-  /** Numeric sender ids permitted to issue bot commands; empty denies everyone (ELEG-3) */
-  telegramAllowedChatIds: string[];
+  /** Login + API key (auth.ts). Off unless AUTH_PASSWORD is set. */
+  auth: AuthSettings;
+
+  // Tapo smart plug (optional) — the printer's power (power-manager.ts)
+  tapoHost: string;
+  tapoEmail: string;
+  tapoPassword: string;
+
+  // Discord (optional) — outbound notifications through a channel webhook
+  discordEnabled: boolean;
+  discordWebhookUrl: string;
+  /** Prepended to urgent notifications, e.g. "@here" or "<@123456789>". Empty = none. */
+  discordMention: string;
   progressInterval: number;
 
   // Data persistence
@@ -61,10 +68,16 @@ export interface ServiceConfig {
   aiVlmBaseUrl: string;
   aiVlmModel: string;
   aiLocalEnabled: boolean;
+  /** Local (CLIP/SigLIP) detections only alert when the VLM agrees (ai-monitor scoreRound). */
+  aiLocalRequireConfirm: boolean;
   aiLocalModel: string;
   aiIntervalSec: number;
   aiAlertThreshold: number;
   aiAlertCooldownSec: number;
+  /** Vision-model requests per quota day (Gemini free tier ≈ 500). 0 = no budget. */
+  aiVlmDailyLimit: number;
+  /** Of those, kept back from the print monitor for the bed check and spool photos. */
+  aiVlmReserve: number;
 }
 
 function env(key: string, fallback = ''): string {
@@ -116,6 +129,40 @@ export function validateIPv4(value: string, name: string): void {
   }
 }
 
+/** AUTH_* → AuthSettings. Refuses weak values rather than run with a guessable lock. */
+export function parseAuthSettings(): AuthSettings {
+  const password = env('AUTH_PASSWORD');
+  const apiKey = env('AUTH_API_KEY').trim();
+  const username = env('AUTH_USERNAME', 'admin').trim();
+  if (password && password.length < 10) {
+    throw new Error('AUTH_PASSWORD must be at least 10 characters');
+  }
+  if (apiKey && !password) {
+    throw new Error(
+      'AUTH_API_KEY is set but AUTH_PASSWORD is not — set both to enable authentication',
+    );
+  }
+  if (apiKey && apiKey.length < 24) {
+    throw new Error('AUTH_API_KEY must be at least 24 characters (e.g. `openssl rand -hex 24`)');
+  }
+  if (password && !username) throw new Error('AUTH_USERNAME must not be empty');
+  const days = parseInt(env('AUTH_SESSION_DAYS', '30'), 10);
+  return {
+    enabled: !!password,
+    username,
+    password,
+    apiKey,
+    sessionDays: Number.isFinite(days) && days >= 1 && days <= 365 ? days : 30,
+    trustProxy: env('TRUST_PROXY') === 'true',
+  };
+}
+
+/** A whole number ≥ 0 (0 is meaningful), or the default when unset/garbage. */
+function nonNegInt(raw: string, fallback: number): number {
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 export function loadConfig(): ServiceConfig {
   // No default. It used to fall back to a real address on the maintainer's own LAN,
   // which shipped in a public image (ELEG-73) — so a user who forgot to set this got a
@@ -145,23 +192,19 @@ export function loadConfig(): ServiceConfig {
   const moonrakerPort = parseInt(env('MOONRAKER_PORT', '7125'), 10);
   validatePort(moonrakerPort, 'MOONRAKER_PORT');
 
-  const telegramToken = env('TELEGRAM_BOT_TOKEN');
-  const telegramChatId = env('TELEGRAM_CHAT_ID');
-  if (telegramChatId && !/^-?\d+$/.test(telegramChatId)) {
-    throw new Error(`Invalid TELEGRAM_CHAT_ID: "${telegramChatId}" (must be a numeric string)`);
-  }
-  // Who may *send* commands. Defaults to TELEGRAM_CHAT_ID, so an existing deployment
-  // gains the gate without a new setting (ELEG-3).
-  const telegramAllowedChatIds = parseAllowedChatIds(
-    env('TELEGRAM_ALLOWED_CHAT_IDS'),
-    telegramChatId,
-  );
-  if (env('TELEGRAM_ALLOWED_CHAT_IDS') && telegramAllowedChatIds.length === 0) {
+  const discordWebhookUrl = env('DISCORD_WEBHOOK_URL').trim();
+  if (
+    discordWebhookUrl &&
+    !/^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(
+      discordWebhookUrl,
+    )
+  ) {
     throw new Error(
-      'TELEGRAM_ALLOWED_CHAT_IDS is set but contains no valid numeric id — refusing to start ' +
-        'rather than fall back to a bot that answers everyone',
+      'Invalid DISCORD_WEBHOOK_URL (expected https://discord.com/api/webhooks/<id>/<token>)',
     );
   }
+
+  const auth = parseAuthSettings();
 
   return {
     printerIp,
@@ -172,10 +215,13 @@ export function loadConfig(): ServiceConfig {
     cameraEnabled: env('CAMERA_ENABLED') !== 'false',
     cameraUrl: env('CAMERA_URL') || `http://${printerIp}:8080`,
     corsPolicy: parseCorsPolicy(env('CORS_ALLOWED_ORIGINS')),
-    telegramEnabled: !!(telegramToken && telegramChatId),
-    telegramToken,
-    telegramChatId,
-    telegramAllowedChatIds,
+    auth,
+    tapoHost: env('TAPO_IP').trim(),
+    tapoEmail: env('TAPO_EMAIL').trim(),
+    tapoPassword: env('TAPO_PASSWORD'),
+    discordEnabled: !!discordWebhookUrl,
+    discordWebhookUrl,
+    discordMention: env('DISCORD_MENTION').trim(),
     progressInterval: parseInt(env('PROGRESS_INTERVAL', '25'), 10) || 25,
     dataDir: env('DATA_DIR') || './data',
     moonrakerPort,
@@ -197,9 +243,12 @@ export function loadConfig(): ServiceConfig {
     aiVlmBaseUrl: env('AI_VLM_BASE_URL', 'http://localhost:11434'),
     aiVlmModel: env('AI_VLM_MODEL', 'llava'),
     aiLocalEnabled: env('AI_LOCAL_ENABLED', 'true') !== 'false',
+    aiLocalRequireConfirm: env('AI_LOCAL_REQUIRE_CONFIRM', 'true') !== 'false',
     aiLocalModel: env('AI_LOCAL_MODEL', 'Xenova/siglip-base-patch16-224'),
     aiIntervalSec: parseInt(env('AI_INTERVAL', '60'), 10) || 60,
     aiAlertThreshold: parseInt(env('AI_ALERT_THRESHOLD', '3'), 10) || 3,
     aiAlertCooldownSec: parseInt(env('AI_ALERT_COOLDOWN', '300'), 10) || 300,
+    aiVlmDailyLimit: nonNegInt(env('AI_VLM_DAILY_LIMIT', '500'), 500),
+    aiVlmReserve: nonNegInt(env('AI_VLM_RESERVE', '20'), 20),
   };
 }

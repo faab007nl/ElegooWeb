@@ -17,12 +17,14 @@ import {
   escapeAttr,
   formatTime,
   fetchTimeout,
+  formatDayClock,
   applyDarkThumbnailCheck,
   THUMBNAIL_CLASS,
 } from './helpers';
 import { toast } from './toast';
 import { currentFileSource } from './files';
 import { BED_CLEAR_CONFIRM_LABEL, BED_CLEAR_REMINDER } from '../print-queue-shared';
+import { filamentCheckHtml } from './spools';
 
 /** Format bytes to human-readable size */
 function formatSize(bytes: number): string {
@@ -69,6 +71,53 @@ interface ColorMapping {
   mappedColor: string;
   /** Mapped tray filament type */
   mappedType: string;
+}
+
+/** Scheduled starts go at most this far ahead (the server enforces the same). */
+const MAX_AHEAD_MS = 2 * 86_400_000;
+
+/** Epoch ms → datetime-local text, rounded up to the quarter hour. */
+function toLocalInput(t: number): string {
+  const d = new Date(t);
+  d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Suggest "the next morning": the end of the pause-schedule window we are in, or of the
+ * next one. Without a schedule, the hour-from-now default stays.
+ */
+async function suggestMorning(): Promise<void> {
+  const input = document.getElementById('print-later-at') as HTMLInputElement | null;
+  if (!input || input.dataset.suggested) return;
+  input.dataset.suggested = '1';
+  try {
+    const res = await fetchTimeout('/api/schedule');
+    if (!res.ok) return;
+    const { status } = (await res.json()) as {
+      status: { enabled: boolean; current: { end: number } | null; next: { end: number } | null };
+    };
+    if (!status.enabled) return;
+    const end = status.current?.end ?? status.next?.end;
+    if (end && end > Date.now() + 60_000 && end <= Date.now() + MAX_AHEAD_MS) {
+      const d = new Date(end);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      input.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      input.dispatchEvent(new Event('input')); // the finish time follows
+    }
+  } catch {
+    /* keep the default */
+  }
+}
+
+/** The slot a single-filament job will use: the active Canvas tray, if any. */
+function activeTrayKey(state: PrinterState): string | null {
+  const c = state.canvas;
+  if (c?.canvas_list?.length && c.active_tray_id >= 0) {
+    return `canvas_${c.active_canvas_id}_tray_${c.active_tray_id}`;
+  }
+  return null;
 }
 
 /**
@@ -233,12 +282,12 @@ function showDialog(
   }
 
   // Queue mode: the reminder, and a checkbox that must be ticked before ▶ Print (ELEG-35).
+  // Right above the buttons, outside the scrolling body, so it is never out of sight.
   const queueHtml = queue
     ? `
-      <div class="print-dialog-section print-dialog-queue">
-        <div class="print-dialog-section-title">Print Queue</div>
+      <div class="print-dialog-queue-confirm" id="print-queue-confirm">
         <p class="print-dialog-queue-note">${queue.lastFinished ? `"${escapeHtml(queue.lastFinished)}" finished on this bed. ` : ''}${escapeHtml(BED_CLEAR_REMINDER)}</p>
-        <label class="print-dialog-checkbox"><input type="checkbox" id="print-opt-bed-cleared"><span>${escapeHtml(BED_CLEAR_CONFIRM_LABEL)}</span></label>
+        <label class="print-dialog-checkbox print-dialog-bed-check"><input type="checkbox" id="print-opt-bed-cleared"><span>${escapeHtml(BED_CLEAR_CONFIRM_LABEL)}</span></label>
       </div>`
     : '';
 
@@ -260,10 +309,23 @@ function showDialog(
           <div class="print-dialog-meta">
             <div class="print-dialog-filename">${escapeHtml(filename)}</div>
             ${metaParts.length ? `<div class="print-dialog-meta-row">${metaParts.map((p) => `<span>${escapeHtml(p)}</span>`).join(' · ')}</div>` : ''}
+            ${detail?.print_time ? '<div class="print-dialog-eta" id="print-dialog-eta" aria-live="polite"></div>' : ''}
           </div>
         </div>
-        ${queueHtml}
         ${mappingHtml}
+        ${filamentCheckHtml(
+          state.fileFilamentUsed,
+          isMultiColor
+            ? [
+                ...new Set(
+                  mappings
+                    .filter((m) => m.trayId >= 0)
+                    .map((m) => `canvas_${m.canvasId}_tray_${m.trayId}`),
+                ),
+              ]
+            : [],
+          activeTrayKey(state),
+        )}
         <div class="print-dialog-section">
           <div class="print-dialog-section-title">Print Settings</div>
           <div class="print-dialog-settings">
@@ -282,6 +344,19 @@ function showDialog(
           </div>
         </div>
       </div>
+      ${
+        queue
+          ? ''
+          : `<div class="print-dialog-section print-dialog-later">
+        <label class="print-dialog-checkbox"><input type="checkbox" id="print-opt-later"><span>⏰ Start at a set time</span></label>
+        <div class="print-dialog-later-body hidden" id="print-later-body">
+          <input type="datetime-local" id="print-later-at" value="${toLocalInput(Date.now() + 3_600_000)}" min="${toLocalInput(Date.now() + 60_000)}" max="${toLocalInput(Date.now() + MAX_AHEAD_MS)}" aria-label="Start at">
+          <p class="print-dialog-queue-note">The printer starts by itself at that time (up to 2 days ahead), after the camera confirms the plate is clear. It is cancelled instead if another print runs before then, the printer is busy, or the camera does not see a clear plate. ${escapeHtml(BED_CLEAR_REMINDER)}</p>
+          <label class="print-dialog-checkbox"><input type="checkbox" id="print-later-bed"><span>${escapeHtml(BED_CLEAR_CONFIRM_LABEL)}</span></label>
+        </div>
+      </div>`
+      }
+      ${queueHtml}
       <div class="print-dialog-footer">
         <button class="btn btn-ghost" id="print-dialog-cancel">Cancel</button>
         <button class="btn btn-primary" id="print-dialog-confirm">▶ Print</button>
@@ -319,8 +394,79 @@ function showDialog(
     if (e.target === overlay) close();
   });
 
+  // "Start at a set time" toggles the time picker and the confirm button's label.
+  const laterBox = document.getElementById('print-opt-later') as HTMLInputElement | null;
+  laterBox?.addEventListener('change', () => {
+    document.getElementById('print-later-body')?.classList.toggle('hidden', !laterBox.checked);
+    if (laterBox.checked) void suggestMorning();
+    (document.getElementById('print-dialog-confirm') as HTMLButtonElement).textContent =
+      laterBox.checked ? '⏰ Schedule' : '▶ Print';
+  });
+
+  // Finish time: now (or the scheduled start) + the slicer's estimate. Refreshed when the
+  // start time changes, and each minute while the dialog is open.
+  const printSec = detail?.print_time ?? 0;
+  const updateEta = () => {
+    const el = document.getElementById('print-dialog-eta');
+    if (!el || !printSec) return;
+    let start = Date.now();
+    if (laterBox?.checked) {
+      const v = (document.getElementById('print-later-at') as HTMLInputElement | null)?.value;
+      const t = v ? new Date(v).getTime() : Number.NaN;
+      if (Number.isFinite(t)) start = t;
+    }
+    el.textContent = `🏁 Finishes ≈ ${formatDayClock(start + printSec * 1000)}${laterBox?.checked ? ' (if it starts on time)' : ''}`;
+  };
+  updateEta();
+  laterBox?.addEventListener('change', () => setTimeout(updateEta, 0));
+  document.getElementById('print-later-at')?.addEventListener('input', updateEta);
+  const etaTimer = setInterval(() => {
+    if (!overlay.isConnected) clearInterval(etaTimer);
+    else updateEta();
+  }, 30_000);
+
+  /** The bed-clear tick is missing: point at it rather than only repeating the reminder. */
+  const needTick = (id: string) => {
+    const box = document.getElementById(id) as HTMLInputElement | null;
+    const label = box?.closest('label');
+    if (label) {
+      label.classList.remove('needs-tick');
+      void label.offsetWidth; // restart the animation
+      label.classList.add('needs-tick');
+      label.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    box?.focus();
+    toast(
+      `Tick “${BED_CLEAR_CONFIRM_LABEL}” first — after you removed the previous print`,
+      'warning',
+    );
+  };
+  for (const id of ['print-opt-bed-cleared', 'print-later-bed']) {
+    document.getElementById(id)?.addEventListener('change', (e) => {
+      (e.target as HTMLElement).closest('label')?.classList.remove('needs-tick');
+    });
+  }
+
   // Confirm handler
   document.getElementById('print-dialog-confirm')!.addEventListener('click', async () => {
+    const later = laterBox?.checked === true;
+    let startAt = 0;
+    if (later) {
+      const v = (document.getElementById('print-later-at') as HTMLInputElement).value;
+      startAt = v ? new Date(v).getTime() : Number.NaN;
+      if (!Number.isFinite(startAt) || startAt < Date.now() + 60_000) {
+        toast('Pick a start time at least a minute from now', 'error');
+        return;
+      }
+      if (startAt > Date.now() + MAX_AHEAD_MS) {
+        toast('Pick a start time within the next 2 days', 'error');
+        return;
+      }
+      if (!(document.getElementById('print-later-bed') as HTMLInputElement).checked) {
+        needTick('print-later-bed');
+        return;
+      }
+    }
     // Check all colors are mapped if multi-color
     if (isMultiColor) {
       const unmapped = mappings.filter((m) => m.trayId === -1);
@@ -334,7 +480,7 @@ function showDialog(
       (document.getElementById('print-opt-bed-cleared') as HTMLInputElement | null)?.checked ===
       true;
     if (queue && !bedCleared) {
-      toast(BED_CLEAR_REMINDER, 'error');
+      needTick('print-opt-bed-cleared');
       return;
     }
 
@@ -351,6 +497,83 @@ function showDialog(
     const cancelBtn = document.getElementById('print-dialog-cancel') as HTMLButtonElement;
     const cancelXBtn = document.getElementById('print-dialog-cancel-x') as HTMLButtonElement;
     const footerEl = overlay.querySelector('.print-dialog-footer') as HTMLElement;
+
+    if (later) {
+      // Through the service, which holds it and starts it — or cancels it — at that time.
+      // Sent before any precache so a refusal comes back at once, and every failure path
+      // gives the buttons back (a refusal used to leave them disabled: a "frozen" dialog).
+      const setBusy = (busy: boolean) => {
+        confirmBtn.disabled = busy;
+        cancelBtn.disabled = busy;
+        cancelXBtn.disabled = busy;
+        confirmBtn.textContent = busy ? 'Scheduling…' : '⏰ Schedule';
+      };
+      const showError = (msg: string) => {
+        let el = overlay.querySelector('.print-dialog-error') as HTMLElement | null;
+        if (!el) {
+          el = document.createElement('p');
+          el.className = 'print-dialog-error';
+          el.setAttribute('role', 'alert');
+          footerEl.before(el);
+        }
+        el.textContent = msg;
+        toast(msg, 'error');
+      };
+      setBusy(true);
+      const autoRefillEl = document.getElementById(
+        'print-opt-auto-refill',
+      ) as HTMLInputElement | null;
+      try {
+        const res = await fetchTimeout('/api/scheduled-start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: fullPath,
+            source,
+            config: {
+              delay_video: timelapse,
+              printer_check: leveling,
+              print_layout: bedType,
+              bedlevel_force: false,
+              slot_map: slotMap,
+            },
+            at: startAt,
+            bedCleared: true,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          setBusy(false);
+          showError(data.error ?? `Could not schedule the print (HTTP ${res.status})`);
+          return;
+        }
+      } catch {
+        setBusy(false);
+        showError('Could not reach the service — the print was not scheduled');
+        return;
+      }
+      if (isMultiColor && autoRefillEl && autoRefillEl.checked !== (canvas?.auto_refill ?? false)) {
+        client.sendCommand(2004, { auto_refill: autoRefillEl.checked });
+      }
+      // Warm the preview cache in the background — no need to hold the dialog for it.
+      if (fullPath.toLowerCase().endsWith('.gcode')) {
+        void fetchTimeout(
+          '/api/files/precache',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file: fullPath, source }),
+          },
+          120_000,
+        ).catch(() => {});
+      }
+      close();
+      toast(
+        `${filename} will start ${new Date(startAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`,
+        'success',
+      );
+      return;
+    }
 
     // Show precache progress
     if (fullPath.toLowerCase().endsWith('.gcode')) {

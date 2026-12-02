@@ -200,6 +200,10 @@ export class StateStore extends EventEmitter {
   thumbnail: string | null = null;
   thumbnailFailed = false;
   fileTotalLayers: number | null = null;
+  /** Slicer estimate for the current file, grams (1046 `total_filament_used`). */
+  fileFilamentGrams: number | null = null;
+  /** Number of filaments in the current file's colour map (1046 `color_map`). */
+  fileColorCount: number | null = null;
   timelapseList: Record<string, unknown>[] = [];
   videoUrl: string | null = null;
   // Toolhead zone tracking
@@ -568,6 +572,8 @@ export class StateStore extends EventEmitter {
     this.thumbnail = null;
     this.thumbnailFailed = false;
     this.fileTotalLayers = null;
+    this.fileFilamentGrams = null;
+    this.fileColorCount = null;
     this.timelapseList = [];
     this.videoUrl = null;
     this.zones = { current: 'outside', previous: 'outside', enteredAt: 0, history: [] };
@@ -654,7 +660,10 @@ export class StateStore extends EventEmitter {
         break;
       case 2005: {
         const info = result.canvas_info as CanvasInfo | undefined;
-        if (info) this.canvas = info;
+        if (info) {
+          this.canvas = info;
+          this.emit('canvas', this.canvas);
+        }
         break;
       }
       case 1044: {
@@ -681,6 +690,12 @@ export class StateStore extends EventEmitter {
           this.fileTotalLayers = layers;
           this.totalLayers = layers;
         }
+        // Grams — verified against a CC2: a 16-minute PLA part reports 10.99.
+        const grams = result.total_filament_used as number | undefined;
+        if (typeof grams === 'number' && grams > 0) this.fileFilamentGrams = grams;
+        const cm = result.color_map;
+        if (Array.isArray(cm)) this.fileColorCount = cm.length;
+        this.emit('file_detail', { grams: this.fileFilamentGrams, colors: this.fileColorCount });
         break;
       }
       case 1050: {
@@ -740,6 +755,7 @@ export class StateStore extends EventEmitter {
       } else {
         this.canvas = canvasDelta;
       }
+      this.emit('canvas', this.canvas);
     }
 
     this.detectEvents();
@@ -765,6 +781,8 @@ export class StateStore extends EventEmitter {
         Math.floor(progress / this.progressInterval) * this.progressInterval;
       this.totalLayers = ps?.total_layer ?? 0;
       if (ps?.filename) {
+        this.fileFilamentGrams = null;
+        this.fileColorCount = null;
         this.bridge.sendCommand(1046, { filename: ps.filename });
       }
       // Only reset layer data if it looks stale (last tracked layer is ahead of
@@ -912,6 +930,8 @@ export class StateStore extends EventEmitter {
       this._lastExtruderE = 0;
       this._lastExtruderSampleTime = 0;
       if (ps?.filename) {
+        this.fileFilamentGrams = null;
+        this.fileColorCount = null;
         this.bridge.sendCommand(1046, { filename: ps.filename });
       }
       this.emitPrintStarted();

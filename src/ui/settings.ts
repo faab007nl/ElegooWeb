@@ -1,16 +1,17 @@
-/** Settings panel — persistent card layout + Telegram config */
+/** Settings panel — persistent card layout, schedules, notifications */
 
-import { $, fetchTimeout } from './helpers';
+import { $, fetchTimeout, escapeHtml } from './helpers';
 import { type CardLayout, CARD_NAMES, defaultCardLayout, normaliseCardLayout } from './card-layout';
 import { toast } from './toast';
 import { renderSpoolCalc } from './spool-calc';
 import { renderHelp } from './help';
 import { getThemeChoice, setThemeChoice, isThemeChoice } from './theme';
-import { playAlert } from './alert-sound';
-import { notifySupport, requestNotifyPermission } from './notify-desktop';
 import { refreshTimestamps } from './relative-time';
 import { loadUISettings, saveUISettings } from './ui-settings';
-import { mountPrinterPresets } from './printer-presets';
+import { renderScheduleSettings } from './print-schedule';
+import { renderPowerSettings } from './power';
+import { renderApiKeysSettings } from './api-keys';
+import { confirmDialog } from './confirm-dialog';
 
 const STORAGE_KEY = 'elegoo-web-card-layout';
 
@@ -44,8 +45,15 @@ export function toggleCardCollapse(cardId: string): void {
     currentLayout.collapsed.push(cardId);
   }
   const card = document.getElementById(cardId);
-  if (card) card.classList.toggle('collapsed', currentLayout.collapsed.includes(cardId));
+  if (card) setCollapsed(card, currentLayout.collapsed.includes(cardId));
   saveCardLayout(currentLayout);
+}
+
+/** The collapsed class, plus `aria-expanded` on the title so it is announced. */
+function setCollapsed(card: HTMLElement, collapsed: boolean): void {
+  card.classList.toggle('collapsed', collapsed);
+  const title = card.querySelector(':scope > h3, :scope > * > h3');
+  title?.setAttribute('aria-expanded', String(!collapsed));
 }
 
 /** Apply card order, panel assignment, visibility, and collapse to the DOM */
@@ -64,7 +72,7 @@ export function applyCardLayout(): void {
     if (card) {
       sidebar.appendChild(card);
       card.style.display = currentLayout.hidden.includes(id) ? 'none' : '';
-      card.classList.toggle('collapsed', currentLayout.collapsed.includes(id));
+      setCollapsed(card, currentLayout.collapsed.includes(id));
     }
   }
 
@@ -74,7 +82,7 @@ export function applyCardLayout(): void {
     if (card) {
       main.appendChild(card);
       card.style.display = currentLayout.hidden.includes(id) ? 'none' : '';
-      card.classList.toggle('collapsed', currentLayout.collapsed.includes(id));
+      setCollapsed(card, currentLayout.collapsed.includes(id));
     }
   }
 
@@ -94,6 +102,18 @@ export function applyCardLayout(): void {
       if (t.closest('button, input, select, label, a, .toggle')) return;
       toggleCardCollapse(card.id);
     });
+    // Keyboard: the title is the toggle (the header may also hold real buttons, so it
+    // cannot itself be role=button).
+    const title = header.matches('h3') ? header : header.querySelector('h3');
+    if (title) {
+      title.tabIndex = 0;
+      title.setAttribute('aria-expanded', String(!card.classList.contains('collapsed')));
+      title.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        toggleCardCollapse(card.id);
+      });
+    }
   }
 }
 
@@ -153,6 +173,40 @@ export function switchToTab(tab: 'dashboard' | 'settings' | 'tools' | 'help' | '
   }
 }
 
+// ---- Side menu ----
+//
+// Each section carries `data-group`; the menu shows one group at a time. The AI labels
+// section is hidden and has no menu entry.
+
+const SETTINGS_GROUPS = [
+  { id: 'general', label: 'General', icon: '🎨' },
+  { id: 'layout', label: 'Dashboard layout', icon: '▦' },
+  { id: 'printer', label: 'Printer', icon: '🖨' },
+  { id: 'notifications', label: 'Notifications', icon: '🔔' },
+  { id: 'connections', label: 'API keys & slicers', icon: '🔑' },
+] as const;
+
+function bindSettingsNav(content: HTMLElement): void {
+  const show = (id: string) => {
+    if (!SETTINGS_GROUPS.some((g) => g.id === id)) id = SETTINGS_GROUPS[0].id;
+    content.querySelectorAll<HTMLElement>('.settings-nav-item').forEach((b) => {
+      const on = b.dataset.settingsGroup === id;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    content.querySelectorAll<HTMLElement>('.settings-section[data-group]').forEach((sec) => {
+      if (sec.dataset.group === 'ai') return; // stays hidden
+      sec.hidden = sec.dataset.group !== id;
+    });
+    saveUISettings({ settingsGroup: id });
+  };
+  content.querySelector('.settings-nav')?.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-settings-group]');
+    if (b?.dataset.settingsGroup) show(b.dataset.settingsGroup);
+  });
+  show(loadUISettings().settingsGroup);
+}
+
 /** Render settings content into the settings page (called on tab switch) */
 export function renderSettingsContent(): void {
   const content = document.getElementById('settings-content');
@@ -193,8 +247,17 @@ function buildSettingsHTML(content: HTMLElement): void {
       .join('');
   }
 
+  const nav = SETTINGS_GROUPS.map(
+    (g) =>
+      `<button type="button" class="settings-nav-item" data-settings-group="${g.id}" role="tab" aria-controls="settings-panels">
+        <span class="settings-nav-icon" aria-hidden="true">${g.icon}</span><span>${g.label}</span></button>`,
+  ).join('');
+
   content.innerHTML = `
-    <section class="settings-section">
+   <div class="settings-layout">
+    <nav class="settings-nav" role="tablist" aria-label="Settings sections">${nav}</nav>
+    <div class="settings-panels" id="settings-panels">
+    <section class="settings-section" data-group="general">
       <h3>Appearance</h3>
       <p class="settings-hint">Auto follows your operating system's light/dark setting.</p>
       <div class="settings-row">
@@ -212,34 +275,7 @@ function buildSettingsHTML(content: HTMLElement): void {
       </div>
     </section>
 
-    <section class="settings-section">
-      <h3>Alerts</h3>
-      <p class="settings-hint">Play a sound when a print finishes, fails, or hits a critical error. Off by default. Only events arriving live make a sound — reconnecting never replays old ones.</p>
-      <div class="settings-row">
-        <label for="settings-alert-sound">Audible alerts</label>
-        <input type="checkbox" id="settings-alert-sound">
-      </div>
-      <div class="settings-row">
-        <label for="settings-alert-volume">Volume</label>
-        <input type="range" id="settings-alert-volume" min="0" max="100" step="5">
-      </div>
-      <div class="settings-actions">
-        <button id="settings-alert-test" class="btn btn-sm btn-ghost">Test sound</button>
-      </div>
-      <div id="settings-alert-status" class="settings-hint"></div>
-
-      <p class="settings-hint">A desktop notification for the same events — it survives a backgrounded tab better than sound, but needs an explicit permission grant and a secure connection (HTTPS or <code>localhost</code>).</p>
-      <div class="settings-row">
-        <label for="settings-notify-desktop">Desktop notifications</label>
-        <input type="checkbox" id="settings-notify-desktop">
-      </div>
-      <div class="settings-actions">
-        <button id="settings-notify-permission" class="btn btn-sm btn-ghost">Enable notifications</button>
-      </div>
-      <div id="settings-notify-status" class="settings-hint"></div>
-    </section>
-
-    <section class="settings-section">
+    <section class="settings-section" data-group="layout">
       <h3>Panel Layout</h3>
       <p class="settings-hint">Assign cards to the sidebar (always-visible) or main area. Reorder within each panel.</p>
       <h4 class="settings-panel-heading">Sidebar</h4>
@@ -255,31 +291,40 @@ function buildSettingsHTML(content: HTMLElement): void {
       </div>
     </section>
 
-    <section class="settings-section">
-      <h3>Printer connections</h3>
-      <p class="settings-hint">Saved printer addresses. The service talks to one printer at a time: switching disconnects from the current one and clears its charts, layer times and event log. <code>PRINTER_IP</code> is always the default entry.</p>
-      <div id="settings-printer-presets"></div>
+    <section class="settings-section" data-group="printer">
+      <h3>Pause schedule</h3>
+      <div id="settings-schedule"><div class="settings-hint">Loading...</div></div>
     </section>
 
-    <section class="settings-section">
-      <h3>Telegram</h3>
-      <div id="settings-telegram" class="settings-telegram">
-        <p class="settings-hint">Telegram settings are configured via environment variables in <code>.env</code> and require a service restart.</p>
-        <div id="settings-telegram-status"></div>
-      </div>
+    <section class="settings-section" data-group="printer">
+      <h3>Printer power</h3>
+      <p class="settings-hint">The TP-Link Tapo smart plug the printer is plugged into. The power button in the header switches it; these options switch it automatically.</p>
+      <div id="settings-power"><div class="settings-hint">Loading...</div></div>
     </section>
 
-    <section class="settings-section">
+    <section class="settings-section" data-group="notifications">
+      <h3>Discord notifications</h3>
+      <p class="settings-hint">Choose what gets posted to your Discord channel. The webhook itself is set with <code>DISCORD_WEBHOOK_URL</code> in <code>.env</code>. Changes apply immediately.</p>
+      <div id="settings-discord"><div class="settings-hint">Loading...</div></div>
+    </section>
+
+    <section class="settings-section" data-group="connections">
+      <h3>API keys &amp; slicers</h3>
+      <p class="settings-hint">Keys let OrcaSlicer (or a script, or an MCP client) talk to this service without the dashboard login. A <strong>slicer-only</strong> key reaches just the Moonraker / OctoPrint surface (upload and print); <strong>full access</strong> reaches everything. <code>AUTH_API_KEY</code> from <code>.env</code> keeps working as a full-access key.</p>
+      <div id="settings-api-keys"><div class="settings-hint">Loading...</div></div>
+    </section>
+
+    <section class="settings-section" data-group="ai" hidden>
       <h3>AI Local Labels</h3>
       <p class="settings-hint">Customize the CLIP/SigLIP classification labels, their severity types, and detection thresholds.</p>
       <div id="settings-ai-labels">
         <div class="settings-hint">Loading...</div>
       </div>
     </section>
+    </div>
+   </div>
   `;
-
-  const presetsRoot = document.getElementById('settings-printer-presets');
-  if (presetsRoot) mountPrinterPresets(presetsRoot);
+  bindSettingsNav(content);
 
   // Bind card visibility toggles
   content.querySelectorAll('.settings-card-visible').forEach((cb) => {
@@ -375,105 +420,19 @@ function buildSettingsHTML(content: HTMLElement): void {
     });
   }
 
-  // ---- Audible alerts (ELEG-46) ----
-  const alertToggle = content.querySelector('#settings-alert-sound') as HTMLInputElement | null;
-  const alertVolume = content.querySelector('#settings-alert-volume') as HTMLInputElement | null;
-  const alertTest = content.querySelector('#settings-alert-test') as HTMLButtonElement | null;
-  const alertStatus = content.querySelector('#settings-alert-status') as HTMLElement | null;
-
-  if (alertToggle && alertVolume) {
-    const settings = loadUISettings();
-    alertToggle.checked = settings.alertSound;
-    alertVolume.value = String(Math.round(settings.alertVolume * 100));
-
-    alertToggle.addEventListener('change', () => {
-      saveUISettings({ alertSound: alertToggle.checked });
-    });
-    alertVolume.addEventListener('change', () => {
-      saveUISettings({ alertVolume: Number(alertVolume.value) / 100 });
-    });
-  }
-
-  if (alertTest && alertStatus) {
-    alertTest.addEventListener('click', async () => {
-      // The test button exists because otherwise the only way to find out whether this
-      // works is to wait for a failed print (ELEG-46). It reports the blocked state
-      // explicitly rather than appearing to do nothing.
-      const state = await playAlert('success');
-      if (state === 'blocked') {
-        alertStatus.textContent =
-          'The browser is blocking audio for this page. Interact with the page (click anywhere), then try again.';
-      } else if (state === 'unsupported') {
-        alertStatus.textContent = 'This browser has no Web Audio support, so alerts cannot play.';
-      } else {
-        alertStatus.textContent = 'Played.';
-      }
-    });
-  }
-
-  // ---- Desktop notifications (ELEG-84) ----
-  const notifyToggle = content.querySelector('#settings-notify-desktop') as HTMLInputElement | null;
-  const notifyPermBtn = content.querySelector(
-    '#settings-notify-permission',
-  ) as HTMLButtonElement | null;
-  const notifyStatus = content.querySelector('#settings-notify-status') as HTMLElement | null;
-
-  function renderNotifyStatus(): void {
-    if (!notifyStatus) return;
-    const state = notifySupport();
-    switch (state) {
-      case 'insecure':
-        notifyStatus.textContent =
-          'Desktop notifications need a secure connection (HTTPS or localhost) — this page is loaded over plain HTTP, so they are unavailable here.';
-        break;
-      case 'unsupported':
-        notifyStatus.textContent = 'This browser has no Notifications API support.';
-        break;
-      case 'denied':
-        notifyStatus.textContent =
-          'Notifications are blocked for this site. Allow them in the browser’s site settings, then reload the page.';
-        break;
-      case 'granted':
-        notifyStatus.textContent = 'Notifications are enabled.';
-        break;
-      default:
-        notifyStatus.textContent = 'Click “Enable notifications” to grant permission.';
-    }
-    if (notifyPermBtn) {
-      notifyPermBtn.disabled =
-        state === 'insecure' || state === 'unsupported' || state === 'granted';
-    }
-  }
-
-  if (notifyToggle) {
-    notifyToggle.checked = loadUISettings().notifyDesktop;
-    notifyToggle.addEventListener('change', () => {
-      saveUISettings({ notifyDesktop: notifyToggle.checked });
-    });
-  }
-  if (notifyPermBtn) {
-    // Permission is requested only from this click — never on page load (ELEG-84).
-    notifyPermBtn.addEventListener('click', async () => {
-      await requestNotifyPermission();
-      renderNotifyStatus();
-    });
-  }
-  renderNotifyStatus();
-
-  content.querySelector('#settings-reset-layout')?.addEventListener('click', () => {
+  content.querySelector('#settings-reset-layout')?.addEventListener('click', async () => {
     // Confirmed because it discards arranging work and cannot be undone. Scoped to the
     // layout key alone: chart resolution, log filters and camera selection live in a
     // separate store (`ui-settings.ts`) and are untouched — which is the whole reason
     // to have this rather than telling people to clear site data (ELEG-44).
-    if (
-      !confirm(
-        'Reset the dashboard layout to its default?\n\n' +
-          'Card order, panel assignment, and hidden and collapsed cards are all restored. ' +
-          'Other settings — chart resolution, log filters, camera selection — are kept.',
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmDialog({
+      title: 'Reset the dashboard layout?',
+      message:
+        'Card order, panel assignment, and hidden and collapsed cards are all restored to the default.\nOther settings — chart resolution, log filters, camera selection — are kept.',
+      confirmLabel: 'Reset layout',
+      tone: 'warning',
+    });
+    if (!ok) return;
     currentLayout = defaultCardLayout();
     saveCardLayout(currentLayout);
     applyCardLayout();
@@ -482,83 +441,136 @@ function buildSettingsHTML(content: HTMLElement): void {
     toast('Layout reset to default', 'success');
   });
 
-  // Load telegram status
-  loadTelegramStatus();
+  loadDiscordSettings();
+  const schedEl = document.getElementById('settings-schedule');
+  if (schedEl) void renderScheduleSettings(schedEl);
+  const powerEl = document.getElementById('settings-power');
+  if (powerEl) void renderPowerSettings(powerEl);
+  const keysEl = document.getElementById('settings-api-keys');
+  if (keysEl) void renderApiKeysSettings(keysEl);
   // Load AI label configs
   loadAILabels();
 }
 
-async function loadTelegramStatus(): Promise<void> {
-  const container = $('settings-telegram-status');
-  if (!container) return;
+// ---- Discord notifications ----
 
+interface DiscordSettingsDto {
+  events: Record<string, boolean>;
+  progressStep: number;
+  snapshots: boolean;
+  mentionUrgent: boolean;
+}
+
+interface DiscordConfigDto {
+  enabled: boolean;
+  settings: DiscordSettingsDto | null;
+  notifications: { key: string; label: string }[];
+  progressSteps: number[];
+  status: string;
+}
+
+async function saveDiscord(partial: Partial<DiscordSettingsDto>): Promise<boolean> {
   try {
-    const res = await fetchTimeout('/api/config/telegram');
-    if (!res.ok) {
-      container.innerHTML = '<span class="settings-hint">Could not load Telegram config</span>';
-      return;
-    }
-    const data = (await res.json()) as {
-      enabled: boolean;
-      chatId: string;
-      progressInterval: number;
-      botUsername?: string;
-    };
-
-    if (!data.enabled) {
-      container.innerHTML = `
-        <div class="settings-telegram-row">
-          <span class="ai-config-off">Disabled</span>
-          <span class="settings-hint">Set <code>TELEGRAM_BOT_TOKEN</code> and <code>TELEGRAM_CHAT_ID</code> in <code>.env</code></span>
-        </div>
-      `;
-      return;
-    }
-
-    container.innerHTML = `
-      <div class="settings-telegram-row">
-        <span class="ai-config-on">Enabled</span>
-        ${data.botUsername ? `<span class="settings-hint">Bot: @${data.botUsername}</span>` : ''}
-      </div>
-      <div class="settings-telegram-field">
-        <label>Chat ID</label>
-        <input type="text" class="settings-input" value="${data.chatId}" disabled>
-      </div>
-      <div class="settings-telegram-field">
-        <label>Progress interval</label>
-        <div class="settings-input-row">
-          <input type="number" id="settings-tg-progress" class="settings-input" value="${data.progressInterval}" min="5" max="50" step="5">
-          <span class="settings-hint">%</span>
-          <button id="settings-tg-save" class="btn btn-sm btn-primary">Save</button>
-        </div>
-      </div>
-    `;
-
-    container.querySelector('#settings-tg-save')?.addEventListener('click', async () => {
-      const input = container.querySelector('#settings-tg-progress') as HTMLInputElement;
-      const val = parseInt(input.value, 10);
-      if (isNaN(val) || val < 5 || val > 50) {
-        toast('Invalid interval (5-50)', 'error');
-        return;
-      }
-      try {
-        const saveRes = await fetchTimeout('/api/config/telegram', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ progressInterval: val }),
-        });
-        if (saveRes.ok) {
-          toast('Telegram settings saved', 'success');
-        } else {
-          toast('Failed to save', 'error');
-        }
-      } catch {
-        toast('Network error', 'error');
-      }
+    const res = await fetchTimeout('/api/config/discord', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(partial),
     });
+    if (!res.ok) {
+      toast('Could not save Discord settings', 'error');
+      return false;
+    }
+    toast('Discord settings saved', 'success');
+    return true;
   } catch {
-    container.innerHTML = '<span class="settings-hint">Could not reach service</span>';
+    toast('Network error', 'error');
+    return false;
   }
+}
+
+async function loadDiscordSettings(): Promise<void> {
+  const container = $('settings-discord');
+  if (!container) return;
+  let data: DiscordConfigDto;
+  try {
+    const res = await fetchTimeout('/api/config/discord');
+    if (!res.ok) throw new Error(String(res.status));
+    data = (await res.json()) as DiscordConfigDto;
+  } catch {
+    container.innerHTML = '<span class="settings-hint">Could not load Discord settings</span>';
+    return;
+  }
+
+  if (!data.enabled || !data.settings) {
+    container.innerHTML = `<div class="settings-telegram-row"><span class="ai-config-off">Disabled</span>
+      <span class="settings-hint">Set <code>DISCORD_WEBHOOK_URL</code> in <code>.env</code> and restart the service.</span></div>`;
+    return;
+  }
+  const st = data.settings;
+  const toggles = data.notifications
+    .map(
+      (n) => `<label class="discord-toggle">
+        <input type="checkbox" data-event="${escapeHtml(n.key)}" ${st.events[n.key] ? 'checked' : ''}>
+        <span>${escapeHtml(n.label)}</span>
+      </label>`,
+    )
+    .join('');
+  const steps = data.progressSteps
+    .map(
+      (v) => `<option value="${v}" ${v === st.progressStep ? 'selected' : ''}>every ${v}%</option>`,
+    )
+    .join('');
+
+  container.innerHTML = `
+    <div class="settings-telegram-row">
+      <span class="${data.status === 'error' ? 'ai-config-off' : 'ai-config-on'}">${escapeHtml(data.status === 'error' ? 'Last delivery failed' : 'Enabled')}</span>
+      <button id="settings-discord-test" class="btn btn-sm btn-ghost">Send test</button>
+    </div>
+    <div class="discord-toggles">${toggles}</div>
+    <div class="discord-options">
+      <label class="discord-option">Progress updates
+        <select id="settings-discord-step" class="settings-input">${steps}</select>
+      </label>
+      <label class="discord-toggle"><input type="checkbox" id="settings-discord-snapshots" ${st.snapshots ? 'checked' : ''}><span>Attach camera snapshots</span></label>
+      <label class="discord-toggle"><input type="checkbox" id="settings-discord-mention" ${st.mentionUrgent ? 'checked' : ''}><span>@mention on urgent events (needs <code>DISCORD_MENTION</code>)</span></label>
+    </div>`;
+
+  container.querySelectorAll<HTMLInputElement>('input[data-event]').forEach((cb) => {
+    cb.addEventListener('change', async () => {
+      const key = cb.dataset.event!;
+      if (!(await saveDiscord({ events: { [key]: cb.checked } }))) cb.checked = !cb.checked;
+    });
+  });
+  const stepSel = container.querySelector('#settings-discord-step') as HTMLSelectElement;
+  stepSel.addEventListener('change', () => {
+    void saveDiscord({ progressStep: Number(stepSel.value) });
+  });
+  for (const [id, field] of [
+    ['#settings-discord-snapshots', 'snapshots'],
+    ['#settings-discord-mention', 'mentionUrgent'],
+  ] as const) {
+    const cb = container.querySelector(id) as HTMLInputElement;
+    cb.addEventListener('change', async () => {
+      if (!(await saveDiscord({ [field]: cb.checked }))) cb.checked = !cb.checked;
+    });
+  }
+  const testBtn = container.querySelector('#settings-discord-test') as HTMLButtonElement;
+  testBtn.addEventListener('click', async () => {
+    testBtn.disabled = true;
+    try {
+      const res = await fetchTimeout('/api/config/discord/test', { method: 'POST' });
+      if (res.ok) toast('Test message sent to Discord', 'success');
+      else
+        toast(
+          `Test failed: ${((await res.json()) as { error?: string }).error ?? res.status}`,
+          'error',
+        );
+    } catch {
+      toast('Network error', 'error');
+    } finally {
+      testBtn.disabled = false;
+    }
+  });
 }
 
 // ---- AI Label Configuration ----
@@ -715,7 +727,13 @@ function renderAILabelEditor(container: HTMLElement, labels: AILabelConfig[]): v
   });
 
   container.querySelector('#ai-labels-reset')?.addEventListener('click', async () => {
-    if (!confirm('Reset all AI label configs to defaults?')) return;
+    const ok = await confirmDialog({
+      title: 'Reset AI labels?',
+      message: 'All AI label configurations go back to their defaults.',
+      confirmLabel: 'Reset',
+      tone: 'warning',
+    });
+    if (!ok) return;
     try {
       const res = await fetchTimeout('/api/config/ai-labels', { method: 'DELETE' });
       if (res.ok) {

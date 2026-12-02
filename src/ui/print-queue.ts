@@ -15,10 +15,11 @@
 import type { CommandSender } from '../ws-client';
 import type { PrinterState } from '../printer-state';
 import type { QueueSnapshot } from '../print-queue-shared';
-import { escapeAttr, escapeHtml, fetchTimeout } from './helpers';
+import { escapeAttr, escapeHtml, fetchTimeout, formatDayClock, formatTime } from './helpers';
 import { toast } from './toast';
 import { requestPrintDialog } from './print-dialog';
-import { baseName, queueRows, startNextView } from './print-queue-view';
+import { baseName, queueRows, startNextView, queueTimes } from './print-queue-view';
+import { confirmDialog } from './confirm-dialog';
 
 let queue: QueueSnapshot | null = null;
 /** The snapshot the list was last built from — the list is rebuilt only when it changes. */
@@ -66,8 +67,12 @@ export async function refreshPrintQueue(): Promise<void> {
 }
 
 /** Called from the Files card's ＋ button. Queues the file; never starts it. */
-export async function addToPrintQueue(filename: string, source: string): Promise<void> {
-  const { ok, body } = await post('/api/queue/items', { filename, source });
+export async function addToPrintQueue(
+  filename: string,
+  source: string,
+  printTimeSec?: number,
+): Promise<void> {
+  const { ok, body } = await post('/api/queue/items', { filename, source, printTimeSec });
   if (ok) toast(`Queued: ${baseName(filename)}`, 'success');
   else
     toast(
@@ -88,7 +93,8 @@ export function bindPrintQueue(client: CommandSender, state: PrinterState): void
     <button type="button" class="btn btn-sm btn-primary" id="print-queue-start" disabled>▶ Start next…</button>
     <button type="button" class="btn btn-sm btn-ghost hidden" id="print-queue-resume">⏯ Resume queue</button>
     <button type="button" class="btn btn-sm btn-ghost" id="print-queue-clear" disabled>Clear</button>
-    <div class="print-queue-hint" id="print-queue-hint" aria-live="polite"></div>`;
+    <div class="print-queue-hint" id="print-queue-hint" aria-live="polite"></div>
+    <div class="print-queue-total" id="print-queue-total"></div>`;
   controls = {
     start: container.querySelector('#print-queue-start') as HTMLButtonElement,
     resume: container.querySelector('#print-queue-resume') as HTMLButtonElement,
@@ -98,8 +104,14 @@ export function bindPrintQueue(client: CommandSender, state: PrinterState): void
 
   controls.start.addEventListener('click', startNext);
   controls.resume.addEventListener('click', () => void post('/api/queue/resume'));
-  controls.clear.addEventListener('click', () => {
-    if (confirm('Remove every job from the print queue?')) void post('/api/queue/clear');
+  controls.clear.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: 'Clear the print queue?',
+      message: 'Every waiting job is removed from the queue. Files on the printer are not deleted.',
+      confirmLabel: 'Clear queue',
+      tone: 'danger',
+    });
+    if (ok) void post('/api/queue/clear');
   });
   list.addEventListener('click', onListClick);
 
@@ -163,8 +175,59 @@ function render(): void {
   controls.resume.classList.toggle('hidden', !queue?.hold);
   controls.clear.disabled = !queue || queue.items.length === 0;
 
-  if (renderedQueue === queue) return;
-  renderedQueue = queue;
+  if (renderedQueue !== queue) {
+    renderedQueue = queue;
+    renderList();
+  }
+  updateTimes();
+}
+
+/**
+ * Start/finish times per job, in queue order, back to back after the current print.
+ * Recomputed on every state update (the current print's remaining time moves) but only
+ * written where the text changed.
+ */
+function updateTimes(): void {
+  const total = document.getElementById('print-queue-total');
+  const items = queue?.items ?? [];
+  const ps = lastState?.status?.print_status;
+  const ms = lastState?.status?.machine_status;
+  const busy = ms?.status === 2;
+  const remaining = busy ? (ps?.remaining_time_sec ?? 0) : 0;
+  const byName = new Map(
+    (lastState?.files ?? [])
+      .filter((f) => f.print_time)
+      .map((f) => [f.filename, f.print_time as number]),
+  );
+  const times = queueTimes(items, Date.now(), remaining, (path) =>
+    byName.get(path.split('/').pop() ?? path),
+  );
+  items.forEach((item, i) => {
+    const el = document.querySelector<HTMLElement>(
+      `.print-queue-eta[data-eta-id="${CSS.escape(item.id)}"]`,
+    );
+    if (!el) return;
+    const t = times[i];
+    const text =
+      t.startAt == null
+        ? 'Times unknown — an earlier job has no print-time estimate'
+        : t.endAt == null
+          ? `Starts ≈ ${formatDayClock(t.startAt)} · print time unknown`
+          : `Starts ≈ ${formatDayClock(t.startAt)} · finishes ≈ ${formatDayClock(t.endAt)} (${formatTime(t.printTimeSec ?? 0)})`;
+    if (el.textContent !== text) el.textContent = text;
+  });
+  if (total) {
+    const last = times[times.length - 1];
+    const text = !items.length
+      ? ''
+      : last?.endAt != null
+        ? `All ${items.length} done ≈ ${formatDayClock(last.endAt)}${busy ? ', after the current print' : ''} — plus the time to clear the bed between jobs`
+        : '';
+    if (total.textContent !== text) total.textContent = text;
+  }
+}
+
+function renderList(): void {
   const list = document.getElementById('print-queue-list');
   if (!list) return;
 
@@ -190,6 +253,7 @@ function render(): void {
           <div class="file-details">
             <div class="file-name" title="${escapeAttr(row.path)}">${escapeHtml(row.name)}</div>
             <div class="file-size">${escapeHtml(row.source)}${detail}</div>
+            <div class="print-queue-eta" data-eta-id="${id}"></div>
           </div>
           <div class="file-actions">
             <button type="button" class="btn btn-sm btn-ghost" data-queue-action="up" data-id="${id}" title="Move up" aria-label="Move ${name} up"${row.canMoveUp ? '' : ' disabled'}>↑</button>

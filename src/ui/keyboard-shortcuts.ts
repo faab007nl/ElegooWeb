@@ -4,20 +4,19 @@
  *
  * **Destructive actions are dispatched by clicking the real button**, not by sending a
  * command directly. `bindControls` in `controls.ts` is what puts the throttle, the
- * in-flight disable and (for Stop) the `confirm()` dialog on `btn-stop` — clicking it
+ * in-flight disable and (for Stop) the confirmation dialog on `btn-stop` — clicking it
  * is how a shortcut inherits every one of those for free, and it means a shortcut can
  * never do less checking than the button: whatever the button's handler does, the
  * shortcut gets exactly that, because it IS that handler running.
  *
- * Home is the one exception worth calling out: its buttons have never called
- * `confirm()` — the CC2 firmware homes all axes regardless of which button is
- * pressed, so the two buttons never needed to ask. The issue is explicit that Home is
- * destructive, so this module adds a confirmation in front of the click, using the
- * same `window.confirm` mechanism Stop already uses, rather than sending a raw
- * command or inventing a second dialog implementation.
+ * Home is the one exception worth calling out: its buttons have never asked — the CC2
+ * firmware homes all axes regardless of which button is pressed. The issue is explicit
+ * that Home is destructive, so this module asks first (the same `confirmDialog` Stop
+ * uses) rather than sending a raw command or inventing a second dialog.
  */
 
 import { switchToTab } from './settings';
+import { confirmDialog, isConfirmDialogOpen } from './confirm-dialog';
 import { toggleCameraOverlay } from './print-status';
 import { resolveShortcut, type ShortcutAction, type ShortcutContext } from './keymap';
 
@@ -39,9 +38,20 @@ function isTextInputFocused(): boolean {
  * dialog, so no `keydown` reaches this listener while one is open.
  */
 function isModalOpen(): boolean {
-  const cameraModal = document.getElementById('camera-modal');
-  if (cameraModal && !cameraModal.classList.contains('hidden')) return true;
+  if (isConfirmDialogOpen()) return true;
+  for (const id of ['pdf-modal', 'camera-capture']) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) return true;
+  }
+  const spoolModal = document.getElementById('spool-modal');
+  if (spoolModal && !spoolModal.classList.contains('hidden')) return true;
+  // The camera in fullscreen — the browser's own, or the CSS fallback (iPhone Safari).
+  const cameraWrap = document.getElementById('camera-wrap');
+  if (cameraWrap && document.fullscreenElement === cameraWrap) return true;
+  if (cameraWrap?.classList.contains('camera-pseudo-fs')) return true;
   if (document.getElementById('print-dialog-overlay')) return true;
+  const share = document.getElementById('share-modal');
+  if (share && !share.classList.contains('hidden')) return true;
   if (document.getElementById('power-loss-overlay')) return true;
   return false;
 }
@@ -78,15 +88,19 @@ function dispatch(action: ShortcutAction): void {
       clickButton('btn-resume');
       return;
     case 'stop':
-      // btn-stop's own click handler (controls.ts) calls confirm() before sending —
+      // btn-stop's own click handler (controls.ts) asks via confirmDialog() before sending —
       // nothing here duplicates or bypasses that.
       clickButton('btn-stop');
       return;
     case 'home':
-      if (!confirm('Home all axes?\n\nThe toolhead will move — make sure the bed is clear.')) {
-        return;
-      }
-      clickButton('btn-home-all');
+      void confirmDialog({
+        title: 'Home all axes?',
+        message: 'The toolhead will move — make sure the bed is clear.',
+        confirmLabel: 'Home',
+        tone: 'warning',
+      }).then((ok) => {
+        if (ok) clickButton('btn-home-all');
+      });
       return;
   }
 }

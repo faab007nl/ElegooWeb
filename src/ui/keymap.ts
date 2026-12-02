@@ -120,7 +120,7 @@ export const BINDINGS: ReadonlyArray<Binding> = [
     match: bare('2'),
     action: { type: 'tab', tab: 'tools' },
     display: '2',
-    label: 'Switch to the Tools tab',
+    label: 'Switch to the Filament tab',
   },
   {
     match: bare('3'),

@@ -104,6 +104,12 @@ export function getTemperatureData(store: StateStore) {
   };
 }
 
+/** `POST <prefix>/api/files/{local,sdcard}` — OctoPrint's upload (query string ignored). */
+export function isOctoPrintUpload(url: string, prefix = '/octoprint'): boolean {
+  const path = url.split('?')[0];
+  return path === `${prefix}/api/files/local` || path === `${prefix}/api/files/sdcard`;
+}
+
 export function createOctoPrintRouter(
   store: StateStore,
   bridge: MqttBridge,

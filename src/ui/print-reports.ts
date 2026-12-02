@@ -5,6 +5,8 @@
 import { $, escapeHtml, formatTime, fetchTimeout } from './helpers';
 import { type ListControls, createListControls } from './list-controls';
 import { nonZero } from './list-sort';
+import { confirmDialog } from './confirm-dialog';
+import { createFocusTrap } from './focus-trap';
 
 interface ReportSummary {
   id: string;
@@ -13,6 +15,9 @@ interface ReportSummary {
   startedAt: number;
   endedAt: number;
   duration: number;
+  /** Energy from the smart plug's meter, when there is one. */
+  energyWh?: number | null;
+  energyCost?: number | null;
 }
 
 let reportsLoaded = false;
@@ -131,22 +136,37 @@ function renderReportList(): void {
         <div class="report-entry-meta">
           <span>🕐 ${escapeHtml(date)}</span>
           <span>⏱ ${escapeHtml(duration)}</span>
+          ${r.energyWh != null ? `<span title="Electricity the printer used during this print">⚡ ${(r.energyWh / 1000).toFixed(2)} kWh${r.energyCost != null ? ` · ${r.energyCost.toFixed(2)}` : ''}</span>` : ''}
         </div>
         <div class="report-actions">
-          <a href="/api/reports/${encodeURIComponent(r.id)}/pdf" class="btn btn-sm btn-primary" title="Download PDF report" download>📄 PDF</a>
+          <button class="btn btn-sm btn-primary report-pdf-btn" data-report-id="${escapeHtml(r.id)}" data-filename="${escapeHtml(r.filename)}" title="View the PDF report">📄 PDF</button>
           <a href="/api/reports/${encodeURIComponent(r.id)}" class="btn btn-sm btn-ghost" title="View raw JSON data" target="_blank">{ }</a>
-          <button class="btn btn-sm btn-danger report-delete-btn" data-report-id="${escapeHtml(r.id)}" title="Delete report">🗑</button>
+          <button class="btn btn-sm btn-danger report-delete-btn" data-report-id="${escapeHtml(r.id)}" title="Delete report" aria-label="Delete report"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg></button>
         </div>
       </div>`;
   }
 
   container.innerHTML = html;
 
+  // PDF: view in the browser first (Download / Open from there).
+  container.querySelectorAll<HTMLElement>('.report-pdf-btn').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      openPdfViewer(btn.dataset.reportId ?? '', btn.dataset.filename ?? 'report'),
+    );
+  });
+
   // Bind delete buttons. Rebound on every render because the rows are replaced.
   container.querySelectorAll('.report-delete-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = (btn as HTMLElement).dataset.reportId;
-      if (!id || !confirm(`Delete report for this print?`)) return;
+      if (!id) return;
+      const ok = await confirmDialog({
+        title: 'Delete report?',
+        message: 'The print report for this print is deleted. This cannot be undone.',
+        confirmLabel: 'Delete',
+        tone: 'danger',
+      });
+      if (!ok) return;
       try {
         const res = await fetchTimeout(`/api/reports/${encodeURIComponent(id)}`, {
           method: 'DELETE',
@@ -170,4 +190,62 @@ export function refreshReports(): void {
 export function bindReportControls(): void {
   const btn = document.getElementById('btn-reports-refresh');
   if (btn) btn.addEventListener('click', () => refreshReports());
+}
+
+// ── PDF viewer ──
+
+let pdfModal: HTMLElement | null = null;
+let releasePdfTrap: (() => void) | null = null;
+
+function closePdfViewer(): void {
+  if (!pdfModal || pdfModal.classList.contains('hidden')) return;
+  pdfModal.classList.add('hidden');
+  (pdfModal.querySelector('iframe') as HTMLIFrameElement).src = 'about:blank';
+  releasePdfTrap?.();
+  releasePdfTrap = null;
+}
+
+/**
+ * Show a report's PDF in the page, with Download and Open-in-new-tab. Browsers without a
+ * built-in PDF viewer (Android Chrome) cannot show one in a frame, so they get a new tab,
+ * where the system viewer takes over.
+ */
+function openPdfViewer(id: string, filename: string): void {
+  if (!id) return;
+  const base = `/api/reports/${encodeURIComponent(id)}/pdf`;
+  const viewUrl = `${base}?inline=1`;
+  const canEmbed =
+    (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled !== false;
+  if (!canEmbed) {
+    window.open(viewUrl, '_blank', 'noopener');
+    return;
+  }
+  if (!pdfModal) {
+    pdfModal = document.createElement('div');
+    pdfModal.id = 'pdf-modal';
+    pdfModal.className = 'modal-overlay hidden';
+    pdfModal.innerHTML = `
+      <div class="modal-content pdf-viewer" role="dialog" aria-modal="true" aria-labelledby="pdf-title">
+        <div class="modal-header">
+          <h3 id="pdf-title"></h3>
+          <div class="pdf-viewer-actions">
+            <a class="btn btn-sm btn-ghost" id="pdf-open" target="_blank" rel="noopener">Open in new tab</a>
+            <a class="btn btn-sm btn-primary" id="pdf-download" download>Download</a>
+            <button class="btn btn-sm btn-ghost" id="pdf-close" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <iframe class="pdf-frame" title="Print report PDF"></iframe>
+      </div>`;
+    document.body.appendChild(pdfModal);
+    pdfModal.addEventListener('click', (e) => {
+      if (e.target === pdfModal) closePdfViewer();
+    });
+    pdfModal.querySelector('#pdf-close')?.addEventListener('click', closePdfViewer);
+  }
+  (pdfModal.querySelector('#pdf-title') as HTMLElement).textContent = filename;
+  (pdfModal.querySelector('#pdf-open') as HTMLAnchorElement).href = viewUrl;
+  (pdfModal.querySelector('#pdf-download') as HTMLAnchorElement).href = base;
+  (pdfModal.querySelector('iframe') as HTMLIFrameElement).src = viewUrl;
+  pdfModal.classList.remove('hidden');
+  releasePdfTrap = createFocusTrap(pdfModal, { onEscape: closePdfViewer });
 }

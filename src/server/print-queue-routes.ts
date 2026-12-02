@@ -2,7 +2,7 @@
  * REST surface for the print queue (ELEG-35).
  *
  *   GET    /api/queue                  — the queue
- *   POST   /api/queue/items            — { filename, source? } add to the end
+ *   POST   /api/queue/items            — { filename, source?, printTimeSec? } add to the end
  *   DELETE /api/queue/items/:id        — remove one
  *   POST   /api/queue/items/:id/move   — { index } reorder
  *   POST   /api/queue/clear            — empty the waiting list
@@ -91,7 +91,7 @@ export function handlePrintQueueRequest(
 
   if (path === '/api/queue/items' && method === 'POST') {
     withBody(req, res, (body) => {
-      const result = queue.add(body.filename, body.source ?? 'local');
+      const result = queue.add(body.filename, body.source ?? 'local', body.printTimeSec);
       if (result.ok) json(res, 201, { item: result.item, queue: queue.snapshot() });
       else json(res, 400, { error: result.message });
     });

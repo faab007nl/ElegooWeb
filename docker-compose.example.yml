@@ -19,9 +19,12 @@ services:
       # CAMERA_ENABLED: "true"           # Camera proxy (default: true)
       # CAMERA_URL: ""                   # Override camera URL (default: http://<PRINTER_IP>:8080)
 
-      # ── Optional: Telegram notifications ──────────────
-      # TELEGRAM_BOT_TOKEN: ""
-      # TELEGRAM_CHAT_ID: ""
+      # ── Optional: Tapo smart plug (printer power) ─────
+      # TAPO_IP: ""                      # the plug's address (fixed / DHCP reservation)
+      # TAPO_EMAIL: ""                   # TP-Link account e-mail
+      # TAPO_PASSWORD: ""                # TP-Link account password
+
+      # ── Optional: notifications ───────────────────────
       # PROGRESS_INTERVAL: "25"          # Notify every N% (default: 25)
 
       # ── Optional: AI print monitoring ─────────────────

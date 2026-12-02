@@ -249,6 +249,8 @@ export function renderSpoolCalc(): void {
               <span class="spool-stat-label">remaining</span>
             </div>
           </div>
+          <!-- Filled by spools.ts: apply this result to a spool in the inventory. -->
+          <div id="calc-apply" class="calc-apply"></div>
         </div>
         <div class="spool-calc-inputs">
           <h4>Spool Dimensions</h4>
@@ -374,6 +376,8 @@ export function renderSpoolCalc(): void {
     });
   }
 
+  announce(p, calc);
+
   // Diameter → Weight sync: changing outer diameter auto-calculates currentWeight
   const outerDiaEl = document.getElementById('sc-outer-dia') as HTMLInputElement | null;
   if (outerDiaEl) {
@@ -391,9 +395,46 @@ export function renderSpoolCalc(): void {
   }
 }
 
+/** What the calculator currently says, for the "Apply to spool" box (spools.ts). */
+export interface SpoolCalcResult {
+  remainingG: number;
+  emptyWeightG: number;
+  fullFilamentG: number;
+  material: string;
+  diameterMm: number;
+}
+
+function announce(p: SpoolParams, calc: ReturnType<typeof calculate>): void {
+  const detail: SpoolCalcResult = {
+    remainingG: calc.filamentMass,
+    emptyWeightG: p.emptyWeight,
+    fullFilamentG: calc.fullFilamentMass,
+    material: p.material,
+    diameterMm: p.filamentDiameter,
+  };
+  document.dispatchEvent(new CustomEvent('spoolcalc:change', { detail }));
+}
+
+/** Load a spool's known values into the calculator (spool weight, size, material). */
+export function setSpoolCalcParams(partial: {
+  emptyWeight?: number;
+  fullWeight?: number;
+  material?: string;
+  filamentDiameter?: number;
+}): void {
+  const p = { ...loadParams() };
+  if (partial.emptyWeight != null) p.emptyWeight = partial.emptyWeight;
+  if (partial.fullWeight != null) p.fullWeight = partial.fullWeight;
+  if (partial.material && partial.material in MATERIALS) p.material = partial.material;
+  if (partial.filamentDiameter) p.filamentDiameter = partial.filamentDiameter;
+  saveParams(p);
+  renderSpoolCalc();
+}
+
 function updateCalc(p: SpoolParams): void {
   saveParams(p);
   const calc = calculate(p);
+  announce(p, calc);
 
   const svgContainer = document.getElementById('spool-svg-container');
   if (svgContainer) svgContainer.innerHTML = renderSVG(p, calc);

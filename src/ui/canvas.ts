@@ -1,7 +1,7 @@
 import type { PrinterState } from '../printer-state';
 import type { CommandSender } from '../ws-client';
 import { $, escapeHtml, escapeAttr } from './helpers';
-import { openFilamentEditor } from './filament-editor';
+import { spoolForTray, remaining, isPendingPick, openSlotPicker, colorNameFor } from './spools';
 
 let canvasClient: CommandSender | null = null;
 let canvasDelegationBound = false;
@@ -30,66 +30,89 @@ export function renderCanvas(state: PrinterState): void {
     html += `<div class="canvas-unit ${connected ? '' : 'canvas-disconnected'}">`;
     html += `<div class="canvas-unit-header">Canvas ${unit.canvas_id + 1} ${connected ? '🟢 Connected' : '🔴 Disconnected'}</div>`;
 
-    // Physical layout: 2×2 grid of spools inside a "device" frame
+    // Feed path, top to bottom: extruder ← hub ← one line per slot ← the spools.
+    const trays = [...unit.tray_list].sort((a, b) => a.tray_id - b.tray_id);
+    const activeTray = trays.find(
+      (t) =>
+        t.status === 2 ||
+        (unit.canvas_id === canvas.active_canvas_id && t.tray_id === canvas.active_tray_id),
+    );
+    const activeColor = activeTray
+      ? `#${(activeTray.filament_color || '434343').replace(/^#/, '')}`
+      : '';
     html += `<div class="canvas-device">`;
-    html += `<div class="canvas-hub">`;
-    html += `<div class="canvas-hub-label">Canvas</div>`;
-    html += `<div class="canvas-hub-tubes">`;
-    for (const tray of unit.tray_list) {
-      const color = `#${(tray.filament_color || '434343').replace(/^#/, '')}`;
-      const isEmpty = tray.status === 0;
-      html += `<div class="canvas-tube" style="background: ${isEmpty ? '#434343' : escapeAttr(color)}"></div>`;
-    }
+
+    html += `<div class="canvas-extruder${activeTray ? ' feeding' : ''}" title="Extruder">`;
+    html += `<svg class="extruder-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10v6l-2 3H9L7 9z"/><path d="M10 12h4l-1 5h-2z"/><path d="M12 17v3"/></svg>`;
+    html += `<div class="extruder-text"><span class="extruder-title">Extruder</span>`;
+    html += activeTray
+      ? `<span class="extruder-active"><span class="spool-swatch" style="background:${escapeAttr(activeColor)}"></span>Slot ${activeTray.tray_id + 1} · ${escapeHtml(activeTray.filament_name || activeTray.filament_type || '?')}</span>`
+      : `<span class="extruder-active muted">No filament feeding</span>`;
     html += `</div></div>`;
 
-    html += `<div class="canvas-spools">`;
-    // Physical layout is CCW from top-left: 0=TL, 1=BL, 2=BR, 3=TR
-    // CSS grid fills row-major: pos0=TL, pos1=TR, pos2=BL, pos3=BR
-    // Reorder: grid[0]=tray0, grid[1]=tray3, grid[2]=tray1, grid[3]=tray2
-    const gridOrder = [0, 3, 1, 2];
-    const orderedTrays = gridOrder
-      .filter((i) => i < unit.tray_list.length)
-      .map((i) => unit.tray_list[i]);
-    for (const tray of orderedTrays) {
-      const isActive =
-        tray.status === 2 ||
-        (unit.canvas_id === canvas.active_canvas_id && tray.tray_id === canvas.active_tray_id);
+    html += `<div class="canvas-hub"><span>Canvas hub</span></div>`;
+
+    // One line from the hub to the centre of each slot column (n columns → centres at
+    // (i + 0.5) / n of the width). non-scaling-stroke keeps them crisp at any width.
+    const n = Math.max(trays.length, 1);
+    html += `<svg class="canvas-feed-lines" viewBox="0 0 400 56" preserveAspectRatio="none" aria-hidden="true">`;
+    trays.forEach((tray, i) => {
+      const x = ((i + 0.5) / n) * 400;
+      const isEmpty = tray.status === 0;
+      const isActive = tray === activeTray;
+      const color = isEmpty
+        ? 'var(--border)'
+        : `#${(tray.filament_color || '434343').replace(/^#/, '')}`;
+      html += `<path d="M200 0 C 200 30, ${x} 26, ${x} 56" fill="none" stroke="${escapeAttr(color)}" stroke-width="${isActive ? 5 : 3}" stroke-linecap="round" vector-effect="non-scaling-stroke"${isEmpty ? ' stroke-dasharray="4 5"' : ''} class="${isActive ? 'feed-active' : ''}"/>`;
+    });
+    html += `</svg>`;
+
+    html += `<div class="canvas-spools" style="grid-template-columns: repeat(${n}, 1fr)">`;
+    for (const tray of trays) {
+      const isActive = tray === activeTray;
       const isEmpty = tray.status === 0;
       const color = `#${(tray.filament_color || '434343').replace(/^#/, '')}`;
       const statusClass = isActive ? 'spool-active' : isEmpty ? 'spool-empty' : 'spool-loaded';
-      const typeLabel = tray.filament_type || (isEmpty ? '' : '?');
-      const tempRange =
-        !isEmpty && tray.min_nozzle_temp ? `${tray.min_nozzle_temp}–${tray.max_nozzle_temp}°C` : '';
+      const typeLabel = tray.filament_name || tray.filament_type || (isEmpty ? 'Empty' : '?');
+      const trayKey = `canvas_${unit.canvas_id}_tray_${tray.tray_id}`;
+      const assigned = spoolForTray(trayKey);
+      const pending = !assigned && !isEmpty && isPendingPick(trayKey);
+      const hint = assigned
+        ? `${assigned.name} — tap to change spool`
+        : 'Tap to choose which spool is in this slot';
 
-      html += `<div class="canvas-spool-slot ${statusClass}" title="${escapeAttr(tray.filament_name || typeLabel)} — click to edit" data-canvas-id="${unit.canvas_id}" data-tray-id="${tray.tray_id}" data-type="${escapeAttr(tray.filament_type || '')}" data-color="${escapeAttr(tray.filament_color || '')}" data-brand="${escapeAttr(tray.brand || 'ELEGOO')}" data-name="${escapeAttr(tray.filament_name || '')}" data-min-temp="${tray.min_nozzle_temp || ''}" data-max-temp="${tray.max_nozzle_temp || ''}">`;
+      html += `<div class="canvas-spool-slot ${statusClass}${pending ? ' attention' : ''}" role="button" tabindex="0" title="${escapeAttr(hint)}" aria-label="Slot ${tray.tray_id + 1}: ${escapeAttr(typeLabel)}. ${escapeAttr(hint)}" data-tray-key="${trayKey}">`;
       html += `<div class="spool-number">${tray.tray_id + 1}</div>`;
-      html += `<div class="spool-ring" style="border-color: ${isEmpty ? '#434343' : escapeAttr(color)}">`;
+      html += `<div class="spool-ring" style="border-color: ${isEmpty ? 'var(--border)' : escapeAttr(color)}">`;
       html += `<div class="spool-fill" style="background: ${isEmpty ? 'transparent' : escapeAttr(color)}"></div>`;
       html += `<div class="spool-center"></div>`;
-      if (isActive) {
-        html += `<div class="spool-active-indicator"></div>`;
-      }
+      if (isActive) html += `<div class="spool-active-indicator"></div>`;
       html += `</div>`;
       html += `<div class="spool-label">${escapeHtml(typeLabel)}</div>`;
-      if (tempRange) {
-        html += `<div class="spool-temp">${tempRange}</div>`;
+      const colorName = isEmpty ? '' : colorNameFor(color, assigned);
+      if (colorName) html += `<div class="spool-color-name">${escapeHtml(colorName)}</div>`;
+      if (assigned) {
+        const pctLeft =
+          assigned.netWeightG > 0
+            ? Math.round((remaining(assigned) / assigned.netWeightG) * 100)
+            : 0;
+        html += `<div class="spool-assigned" title="${escapeAttr(assigned.name)}">${escapeHtml(assigned.name)}</div>`;
+        html += `<div class="spool-left-bar"><span style="width:${pctLeft}%;background:${escapeAttr(assigned.color)}"></span></div>`;
+        html += `<div class="spool-left">${Math.round(remaining(assigned))} g left</div>`;
+      } else if (!isEmpty) {
+        html += `<div class="spool-assign-hint">Tap to assign spool</div>`;
       }
+      // Motor actions on the printer (2001/2002) — not the spool inventory.
       html += `<div class="spool-actions">`;
       if (isActive) {
-        html += `<button class="btn btn-sm btn-ghost spool-unload-btn" data-canvas-id="${unit.canvas_id}" data-tray-id="${tray.tray_id}">Unload</button>`;
+        html += `<button class="btn btn-sm btn-ghost spool-unload-btn" data-canvas-id="${unit.canvas_id}" data-tray-id="${tray.tray_id}" title="Retract this filament from the nozzle">Retract</button>`;
       } else if (!isEmpty) {
-        html += `<button class="btn btn-sm btn-primary spool-load-btn" data-canvas-id="${unit.canvas_id}" data-tray-id="${tray.tray_id}">Load</button>`;
+        html += `<button class="btn btn-sm btn-ghost spool-load-btn" data-canvas-id="${unit.canvas_id}" data-tray-id="${tray.tray_id}" title="Feed this filament to the nozzle">Feed</button>`;
       }
       html += `</div>`;
       html += `</div>`;
     }
     html += `</div>`; // canvas-spools
-
-    // Extruder icon
-    html += `<div class="canvas-extruder" title="Extruder">`;
-    html += `<div class="extruder-icon">⬡</div>`;
-    html += `</div>`;
-
     html += `</div>`; // canvas-device
 
     // Action bar
@@ -104,11 +127,6 @@ export function renderCanvas(state: PrinterState): void {
 
   container.innerHTML = html;
 
-  // Set cursor on spool slots (no event binding needed — delegation below)
-  container.querySelectorAll('.canvas-spool-slot').forEach((slot) => {
-    (slot as HTMLElement).style.cursor = 'pointer';
-  });
-
   // Bind delegated event listeners once on the container
   if (!canvasDelegationBound) {
     canvasDelegationBound = true;
@@ -120,6 +138,14 @@ export function renderCanvas(state: PrinterState): void {
       if (target.classList.contains('auto-refill-toggle')) {
         const on = (target as HTMLInputElement).checked;
         canvasClient.sendCommand(2004, { auto_refill: on });
+      }
+    });
+
+    container.addEventListener('keydown', (e) => {
+      const slot = (e.target as HTMLElement).closest('.canvas-spool-slot') as HTMLElement | null;
+      if (slot?.dataset.trayKey && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        openSlotPicker(slot.dataset.trayKey);
       }
     });
 
@@ -149,28 +175,10 @@ export function renderCanvas(state: PrinterState): void {
         return;
       }
 
-      // Spool slot click for filament editing
+      // Slot → which inventory spool is in it (spools.ts). The slot's own filament
+      // settings are edited from that picker ("Edit slot info…").
       const slot = target.closest('.canvas-spool-slot') as HTMLElement | null;
-      if (slot) {
-        const canvasId = parseInt(slot.dataset.canvasId ?? '0');
-        const trayId = parseInt(slot.dataset.trayId ?? '0');
-        const isPrinting =
-          (container.closest('#canvas-status') ?? container).getAttribute('data-printing') === '1';
-        openFilamentEditor(
-          canvasId,
-          trayId,
-          {
-            type: slot.dataset.type || 'PLA',
-            color: slot.dataset.color || '#ffffff',
-            name: slot.dataset.name || '',
-            brand: slot.dataset.brand || 'ELEGOO',
-            minTemp: parseInt(slot.dataset.minTemp || '190'),
-            maxTemp: parseInt(slot.dataset.maxTemp || '230'),
-          },
-          canvasClient,
-          isPrinting,
-        );
-      }
+      if (slot?.dataset.trayKey) openSlotPicker(slot.dataset.trayKey);
     });
   }
 
@@ -201,6 +209,8 @@ function renderMonoFilament(container: HTMLElement, info: Record<string, unknown
   html += '</div>';
   html += `<div class="mono-filament-info">`;
   html += `<div class="mono-filament-type">${brandLabel}${escapeHtml(label)}</div>`;
+  const monoColorName = color ? colorNameFor(colorHex) : '';
+  if (monoColorName) html += `<div class="mono-filament-temp">${escapeHtml(monoColorName)}</div>`;
   if (tempRange) html += `<div class="mono-filament-temp">${tempRange}</div>`;
   html += `</div>`;
   html += '</div>';

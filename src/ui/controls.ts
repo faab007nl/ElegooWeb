@@ -1,6 +1,7 @@
 import type { CommandSender } from '../ws-client';
 import { $, fetchTimeout } from './helpers';
 import { toast } from './toast';
+import { confirmDialog } from './confirm-dialog';
 
 let controlsBound = false;
 
@@ -87,18 +88,29 @@ export function bindControls(client: CommandSender): void {
   const btnStop = $('btn-stop') as HTMLButtonElement;
   btnPause.addEventListener('click', () => guardedSend(client, 1021, {}, btnPause));
   btnResume.addEventListener('click', () => guardedSend(client, 1023, {}, btnResume));
-  btnStop.addEventListener('click', () => {
-    if (confirm('Stop the current print?')) {
-      guardedSend(client, 1022, {}, btnStop);
-    }
+  btnStop.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: 'Stop the current print?',
+      message: 'The print is cancelled and cannot be resumed.',
+      confirmLabel: 'Stop print',
+      cancelLabel: 'Keep printing',
+      tone: 'danger',
+    });
+    if (ok) guardedSend(client, 1022, {}, btnStop);
   });
 
   // Emergency Stop
   const btnEStop = $('btn-estop') as HTMLButtonElement;
-  btnEStop.addEventListener('click', () => {
-    if (confirm('⚠️ EMERGENCY STOP\nThis immediately halts all motion and heaters.\nContinue?')) {
-      guardedSend(client, 1007, {}, btnEStop);
-    }
+  btnEStop.addEventListener('click', async () => {
+    // Confirm focused: in an emergency, Enter should do the thing.
+    const ok = await confirmDialog({
+      title: 'Emergency stop?',
+      message: 'Immediately halts all motion and heaters. The current print is lost.',
+      confirmLabel: 'EMERGENCY STOP',
+      tone: 'danger',
+      focus: 'confirm',
+    });
+    if (ok) guardedSend(client, 1007, {}, btnEStop);
   });
 
   // Temperature controls
@@ -207,10 +219,26 @@ export function bindControls(client: CommandSender): void {
 
   // Temperature presets
   document.querySelectorAll('.temp-preset-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const el = btn as HTMLElement;
       const nozzle = parseInt(el.dataset.nozzle ?? '0');
       const bed = parseInt(el.dataset.bed ?? '0');
+      // One tap used to heat (or cool) a real nozzle and bed immediately. Ask first, and
+      // say louder when a print is running, where cooling or reheating can ruin the job.
+      const name = el.textContent?.trim() || 'this preset';
+      const off = nozzle === 0 && bed === 0;
+      const printing = document.getElementById('print-status-bar')?.classList.contains('has-job');
+      const ok = await confirmDialog({
+        title: off ? 'Turn the heaters off?' : `Heat for ${name}?`,
+        message:
+          (off
+            ? 'The nozzle and bed heaters are switched off.'
+            : `Nozzle ${nozzle}°C · Bed ${bed}°C`) +
+          (printing ? '\nA print is in progress — this changes its temperatures.' : ''),
+        confirmLabel: off ? 'Turn off' : 'Heat',
+        tone: printing ? 'danger' : 'warning',
+      });
+      if (!ok) return;
       guardedSend(client, 1028, { extruder: nozzle, heater_bed: bed }, el);
       ($('set-nozzle-temp') as HTMLInputElement).value = nozzle > 0 ? String(nozzle) : '';
       ($('set-bed-temp') as HTMLInputElement).value = bed > 0 ? String(bed) : '';

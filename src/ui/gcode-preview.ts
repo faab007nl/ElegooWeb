@@ -38,7 +38,7 @@ let lastFilamentColor = '';
 let cachedColorMap: Array<{ t: number; color: string }> = [];
 
 // CC2 Centauri Carbon 2 build volume (mm)
-const BUILD_VOLUME = { x: 256, y: 256, z: 256, smallGrid: false };
+export const BUILD_VOLUME = { x: 256, y: 256, z: 256, smallGrid: false };
 
 /** Create the nozzle cone mesh with outline and add it to the scene */
 function ensureNozzle(): void {
@@ -85,7 +85,9 @@ function updateNozzle(state: PrinterState): void {
 }
 
 /** Build extrusionColor from colorMap — array for multi-color */
-function buildExtrusionColors(colorMap: Array<{ t: number; color: string }>): string | string[] {
+export function buildExtrusionColors(
+  colorMap: Array<{ t: number; color: string }>,
+): string | string[] {
   if (colorMap.length === 0) return chartPalette().gcodeExtrusion;
   if (colorMap.length === 1) return `#${colorMap[0].color.replace(/^#/, '')}`;
   // Multi-color: array indexed by tool number
@@ -108,24 +110,53 @@ function updateFilamentColor(state: PrinterState): void {
   loadGcode(loadedFile);
 }
 
-/** Throttle full gcode-preview renders (geometry rebuild) to max 2 FPS */
+/**
+ * Render throttling: at most 2 redraws a second.
+ *
+ * Trailing-edge, not drop: a request inside the interval is postponed, never discarded.
+ * It used to be discarded, and because a layer change triggers exactly one full render,
+ * a layer arriving just after a nozzle redraw was never drawn — the preview stayed a
+ * layer (or more) behind until the next one.
+ */
+const RENDER_INTERVAL = 500;
 let lastRenderTime = 0;
-const RENDER_INTERVAL = 500; // 2 FPS
+let pendingRender: 'full' | 'light' | null = null;
+let renderTimer: ReturnType<typeof setTimeout> | null = null;
 
+function doRender(kind: 'full' | 'light'): void {
+  lastRenderTime = Date.now();
+  if (!preview) return;
+  if (kind === 'full') preview.render();
+  else preview.renderer.render(preview.scene, preview.camera);
+}
+
+function requestRender(kind: 'full' | 'light'): void {
+  // A full render includes a light one; never downgrade a pending full.
+  if (pendingRender !== 'full') pendingRender = kind;
+  if (renderTimer) return;
+  const wait = RENDER_INTERVAL - (Date.now() - lastRenderTime);
+  if (wait <= 0) {
+    const k = pendingRender;
+    pendingRender = null;
+    doRender(k);
+    return;
+  }
+  renderTimer = setTimeout(() => {
+    renderTimer = null;
+    const k = pendingRender;
+    pendingRender = null;
+    if (k) doRender(k);
+  }, wait);
+}
+
+/** Geometry rebuild (layer changes) */
 function throttledRender(): void {
-  const now = Date.now();
-  if (now - lastRenderTime < RENDER_INTERVAL) return;
-  lastRenderTime = now;
-  preview?.render();
+  requestRender('full');
 }
 
 /** Lightweight WebGL-only redraw (no geometry rebuild) — for nozzle moves */
 function lightRender(): void {
-  const now = Date.now();
-  if (now - lastRenderTime < RENDER_INTERVAL) return;
-  lastRenderTime = now;
-  if (!preview) return;
-  preview.renderer.render(preview.scene, preview.camera);
+  requestRender('light');
 }
 
 /** Stop the library's internal 60fps rAF animate loop */
@@ -150,6 +181,11 @@ export function renderGcodePreview(state: PrinterState): void {
   const ps = s?.print_status;
   const isPrinting = s?.machine_status?.status === 2;
   const filename = ps?.filename || '';
+
+  // Nothing to preview while idle: hide the card. A class rather than `style.display`,
+  // which belongs to the card-layout "hidden cards" setting. The WebGL canvas resizes
+  // itself through the ResizeObserver below when the card comes back.
+  $('gcode-preview-card')?.classList.toggle('card-idle-hidden', !isPrinting);
 
   // Auto-load when a new print starts (delay 3s to let printer settle)
   if (isPrinting && filename && filename !== lastPrinterFile) {
@@ -187,6 +223,15 @@ export function renderGcodePreview(state: PrinterState): void {
     // Re-render to show updated nozzle position (lightweight, no geometry rebuild)
     lightRender();
   }
+}
+
+/** What the card shows, for the large viewer's Expand button (model-viewer.ts). */
+export function previewSnapshot(): {
+  file: string;
+  colorMap: Array<{ t: number; color: string }>;
+  layer: number;
+} {
+  return { file: loadedFile, colorMap: cachedColorMap, layer: lastEndLayer > 0 ? lastEndLayer : 0 };
 }
 
 /** Initialize the 3D preview on the canvas */
@@ -446,4 +491,7 @@ export function disposeGcodePreview(): void {
   }
   loadedFile = '';
   lastEndLayer = -1;
+  if (renderTimer) clearTimeout(renderTimer);
+  renderTimer = null;
+  pendingRender = null;
 }

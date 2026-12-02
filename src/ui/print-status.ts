@@ -9,6 +9,7 @@ import {
   isOtaSubStatus,
   isOtaInProgressSubStatus,
 } from '../types';
+import { printerActivity } from '../print-queue-shared';
 import { maybeShowPowerLossDialog } from './power-loss-dialog';
 import { $, formatTime, formatClock, fanPct, escapeHtml, applyDarkThumbnailCheck } from './helpers';
 import { loadUISettings, saveUISettings } from './ui-settings';
@@ -100,44 +101,92 @@ function updateFan(prefix: string, speed: number, toggleId: string, rpm?: number
 
 let overlayEnabled = loadUISettings().cameraOverlay;
 
-function getCameraStreamUrl(): string {
-  return overlayEnabled ? '/api/stream/overlay' : '/api/stream';
+/**
+ * The status overlay is drawn here, in the browser, on top of the plain stream.
+ *
+ * It used to be burned into the frames server-side (`/api/stream/overlay`, sharp + an
+ * SVG `<text>`), which needs system fonts: on a host without any (a minimal Debian, a
+ * slim container) every glyph came out as a box. Drawing it as HTML needs no fonts on
+ * the server, stays crisp at any size, costs the 2-core host nothing per frame, and
+ * follows the camera into fullscreen because it lives inside `#camera-wrap`.
+ */
+const CAMERA_STREAM_URL = '/api/stream';
+
+function syncOverlayUi(): void {
+  $('camera-hud')?.classList.toggle('hidden', !overlayEnabled);
+  const btn = $('camera-overlay-btn');
+  if (btn) {
+    btn.classList.toggle('active', overlayEnabled);
+    btn.setAttribute('aria-pressed', String(overlayEnabled));
+  }
 }
 
 export function toggleCameraOverlay(): void {
   overlayEnabled = !overlayEnabled;
   saveUISettings({ cameraOverlay: overlayEnabled });
-  const img = $('camera-feed') as HTMLImageElement;
-  const btn = $('camera-overlay-btn');
-  if (img && !img.classList.contains('hidden')) {
-    img.src = getCameraStreamUrl();
+  syncOverlayUi();
+}
+
+function hudTemp(current: number | undefined, target: number | undefined): string {
+  const cur = current != null ? current.toFixed(1) : '--';
+  return target ? `${cur} / ${Math.round(target)}°C` : `${cur}°C`;
+}
+
+let lastHudHtml = '';
+
+/** Fill the overlay from the same state the dashboard renders. Cheap: skips equal HTML. */
+function renderCameraHud(state: PrinterState): void {
+  const hud = $('camera-hud');
+  const s = state.status;
+  if (!hud || !s) return;
+  const ms = s.machine_status;
+  const ps = s.print_status;
+  const active = ms?.status === 2 && !!ps?.filename;
+
+  const rows: string[] = [];
+  if (active) {
+    const totalLayers = ps.total_layer || state.fileTotalLayers || 0;
+    rows.push(
+      `<div class="hud-title" title="${escapeHtml(ps.filename)}">${escapeHtml(ps.filename)}</div>`,
+    );
+    rows.push(
+      `<div class="hud-progress"><span style="width:${Math.max(0, Math.min(100, ms.progress ?? 0))}%"></span></div>`,
+    );
+    rows.push(
+      `<div class="hud-row"><span>${ms.progress ?? 0}%</span><span>Layer ${ps.current_layer ?? '--'}/${totalLayers || '?'}</span><span>${formatTime(ps.remaining_time_sec)} left</span></div>`,
+    );
+  } else {
+    const name = STATUS_NAMES[ms?.status] ?? 'Unknown';
+    rows.push(`<div class="hud-title">${escapeHtml(name)}</div>`);
   }
-  // Also update modal img if visible
-  const modalImg = $('camera-modal-img') as HTMLImageElement;
-  if (modalImg && modalImg.src) {
-    modalImg.src = getCameraStreamUrl();
-  }
-  if (btn) {
-    btn.classList.toggle('active', overlayEnabled);
-    btn.textContent = overlayEnabled ? '📊 Overlay ✓' : '📊 Overlay';
+  rows.push(
+    `<div class="hud-row"><span>Nozzle ${hudTemp(s.extruder?.temperature, s.extruder?.target)}</span><span>Bed ${hudTemp(s.heater_bed?.temperature, s.heater_bed?.target)}</span></div>`,
+  );
+  const html = rows.join('');
+  if (html !== lastHudHtml) {
+    lastHudHtml = html;
+    hud.innerHTML = html;
   }
 }
 
 function updateCamera(hasCamera: boolean, _printerIp: string): void {
   const img = $('camera-feed') as HTMLImageElement;
   const overlay = $('camera-overlay');
+  syncOverlayUi();
 
   if (hasCamera) {
-    const src = getCameraStreamUrl();
-    if (!img.src.endsWith(new URL(src, location.href).pathname)) {
-      img.src = src;
+    if (!img.src.endsWith(CAMERA_STREAM_URL)) {
+      img.src = CAMERA_STREAM_URL;
     }
+    img.alt = 'Camera feed';
     overlay.classList.add('hidden');
     img.classList.remove('hidden');
   } else {
+    img.alt = 'Camera off';
     img.classList.add('hidden');
     overlay.classList.remove('hidden');
     overlay.textContent = 'Camera not connected';
+    $('camera-hud')?.classList.add('hidden');
   }
 }
 
@@ -340,10 +389,13 @@ export function renderDashboard(state: PrinterState, client: CommandSender): voi
   $('btn-resume').classList.toggle('hidden', !isPaused);
   $('btn-stop').classList.toggle('hidden', !isPrinting && !isPaused);
 
-  // Temperatures (show 2 decimal places like Elegoo app)
+  // Lets the stylesheet hide the per-job detail rows (all "--") when nothing is printing.
+  $('print-status-bar').classList.toggle('has-job', isPrinting || isPaused);
+
+  // Temperatures (one decimal place — easier to read at a glance)
   const ext = s.extruder;
   if (ext) {
-    $('temp-nozzle').textContent = ext.temperature.toFixed(2);
+    $('temp-nozzle').textContent = ext.temperature.toFixed(1);
     $('temp-nozzle-target').textContent = Math.round(ext.target).toString();
     const nozzlePct = ext.target > 0 ? Math.min(100, (ext.temperature / ext.target) * 100) : 0;
     ($('temp-nozzle-bar') as HTMLElement).style.width = `${nozzlePct}%`;
@@ -357,7 +409,7 @@ export function renderDashboard(state: PrinterState, client: CommandSender): voi
 
   const bed = s.heater_bed;
   if (bed) {
-    $('temp-bed').textContent = bed.temperature.toFixed(2);
+    $('temp-bed').textContent = bed.temperature.toFixed(1);
     $('temp-bed-target').textContent = Math.round(bed.target).toString();
     const bedPct = bed.target > 0 ? Math.min(100, (bed.temperature / bed.target) * 100) : 0;
     ($('temp-bed-bar') as HTMLElement).style.width = `${bedPct}%`;
@@ -371,7 +423,7 @@ export function renderDashboard(state: PrinterState, client: CommandSender): voi
 
   const chamber = s.ztemperature_sensor;
   if (chamber) {
-    $('temp-chamber').textContent = chamber.temperature.toFixed(2);
+    $('temp-chamber').textContent = chamber.temperature.toFixed(1);
     const minT = chamber.measured_min_temperature;
     const maxT = chamber.measured_max_temperature;
     const rangeEl = $('temp-chamber-range');
@@ -400,7 +452,9 @@ export function renderDashboard(state: PrinterState, client: CommandSender): voi
   }
 
   // Live speed & flow
-  $('live-speed').textContent = pos?.speed ? `${Math.round(pos.speed)} mm/min` : '-- mm/min';
+  // gcode_move.speed is mm/min (the G-code F value) — verified on a CC2: 7200–7250 while
+  // printing at Balanced. Shown as mm/s, the unit slicers and printer specs use.
+  $('live-speed').textContent = pos?.speed ? `${Math.round(pos.speed / 60)} mm/s` : '-- mm/s';
   const currentE = pos?.extruder ?? pos?.e ?? 0;
   const now = Date.now();
   // Only recompute rates when we get a NEW extruder position (not every render)
@@ -446,11 +500,24 @@ export function renderDashboard(state: PrinterState, client: CommandSender): voi
   });
 
   // LED toggle
+  // While a print is actively running the light is forced on (light-keeper.ts on the
+  // service — the AI monitor needs it), so the switch is locked.
   const ledOn = s.led?.status === 1;
-  ($('led-toggle') as HTMLInputElement).checked = ledOn;
+  const ledToggle = $('led-toggle') as HTMLInputElement;
+  const ledLocked =
+    printerActivity(s.machine_status?.status, s.machine_status?.sub_status) === 'printing';
+  ledToggle.checked = ledOn || ledLocked;
+  ledToggle.disabled = ledLocked;
+  ledToggle
+    .closest('label')
+    ?.setAttribute(
+      'title',
+      ledLocked ? 'The light stays on while printing — the AI monitor needs it' : '',
+    );
 
   // Camera
   updateCamera(s.external_device?.camera ?? false, client.printerIp);
+  renderCameraHud(state);
 
   // Exception banner
   renderExceptions(machineStatus?.exception_status ?? []);

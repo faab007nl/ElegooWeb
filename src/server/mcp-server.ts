@@ -46,6 +46,7 @@
  *   send_command          — Raw MQTT command (advanced)
  */
 
+import { lightLocked } from './light-keeper.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -411,12 +412,17 @@ export function createMcpServer(store: StateStore, bridge: MqttBridge): McpServe
   mcp.registerTool(
     'led',
     {
-      description: 'Toggle LED light',
+      description: 'Toggle LED light (switching it off is refused while a print is running)',
       inputSchema: { on: z.boolean().describe('true=on, false=off') },
     },
     async (args) => {
       const c = needConn(bridge);
       if (c) return c;
+      if (!args.on && lightLocked(store.status)) {
+        return txt(
+          'Refused: the light stays on while a print is running (the AI monitor needs it)',
+        );
+      }
       bridge.sendCommand(1029, { power: args.on ? 1 : 0 });
       return txt(`LED ${args.on ? 'on' : 'off'}`);
     },

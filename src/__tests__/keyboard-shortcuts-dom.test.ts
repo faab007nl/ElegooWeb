@@ -5,7 +5,7 @@
  * `keymap.test.ts` covers the pure resolution exhaustively; this file proves the
  * *wiring* actually reaches the real, already-tested confirmation path rather than a
  * stand-in for it. `bindControls` here is the genuine `controls.ts` implementation —
- * not mocked — so `btn-stop`'s `confirm()` gate and `btn-home-all`'s guardedSend are
+ * not mocked — so `btn-stop`'s confirmation dialog and `btn-home-all`'s guardedSend are
  * the real ones a person clicking the button would hit. Both a printer button's DOM id
  * and `keyboard-shortcuts.ts`'s reference to it are strings that could drift apart
  * silently (AGENTS.md's "a string inside a string" trap); this file is what would go
@@ -56,8 +56,24 @@ function mountLayout(): void {
     <input id="files-filter" placeholder="Filter">
     <img id="camera-feed" alt="">
     <button id="camera-overlay-btn">Overlay</button>
-    <div id="camera-modal" class="hidden"></div>
+    <div id="camera-wrap"></div>
   `;
+}
+
+/** The in-page confirmation dialog (confirm-dialog.ts), which replaced window.confirm. */
+function dialogOpen(): boolean {
+  const el = document.getElementById('confirm-modal');
+  return !!el && !el.classList.contains('hidden');
+}
+
+/** Let the awaited dialog promise and its .then() run. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+async function answer(yes: boolean): Promise<void> {
+  expect(dialogOpen()).toBe(true);
+  (document.getElementById(yes ? 'confirm-ok' : 'confirm-cancel') as HTMLButtonElement).click();
+  await settle();
+  expect(dialogOpen()).toBe(false);
 }
 
 function press(key: string, opts: Partial<KeyboardEventInit> = {}): void {
@@ -75,7 +91,7 @@ describe('keyboard shortcuts — DOM wiring', () => {
     mountLayout();
     sendCommand = vi.fn<(method: number, params: Record<string, unknown>) => void>();
     const client: CommandSender = { sendCommand, printerIp: '10.0.0.1' };
-    bindControls(client); // real click handlers: throttle, in-flight guard, confirm()
+    bindControls(client); // real click handlers: throttle, in-flight guard, confirmation
     bindKeyboardShortcuts();
   });
 
@@ -127,21 +143,17 @@ describe('keyboard shortcuts — DOM wiring', () => {
 
   it('Shift+P pauses immediately — no confirmation, but Shift is required', () => {
     sendCommand.mockClear();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     press('p', { shiftKey: true });
     expect(sendCommand).toHaveBeenCalledWith(1021, {});
-    expect(confirmSpy).not.toHaveBeenCalled();
-    confirmSpy.mockRestore();
+    expect(dialogOpen()).toBe(false);
     onCommandResponse(1021);
   });
 
   it('Shift+R resumes immediately — no confirmation, but Shift is required', () => {
     sendCommand.mockClear();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     press('r', { shiftKey: true });
     expect(sendCommand).toHaveBeenCalledWith(1023, {});
-    expect(confirmSpy).not.toHaveBeenCalled();
-    confirmSpy.mockRestore();
+    expect(dialogOpen()).toBe(false);
     onCommandResponse(1023);
   });
 
@@ -151,18 +163,17 @@ describe('keyboard shortcuts — DOM wiring', () => {
     expect(sendCommand).not.toHaveBeenCalled();
   });
 
-  it('Shift+S sends nothing until the confirmation is accepted', () => {
+  it('Shift+S sends nothing until the confirmation is accepted', async () => {
     sendCommand.mockClear();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     press('s', { shiftKey: true });
-    expect(confirmSpy).toHaveBeenCalled();
+    await settle();
+    await answer(false);
     expect(sendCommand).not.toHaveBeenCalled();
 
-    confirmSpy.mockReturnValue(true);
     press('s', { shiftKey: true });
+    await settle();
+    await answer(true);
     expect(sendCommand).toHaveBeenCalledWith(1022, {});
-
-    confirmSpy.mockRestore();
     onCommandResponse(1022);
   });
 
@@ -172,58 +183,75 @@ describe('keyboard shortcuts — DOM wiring', () => {
     expect(sendCommand).not.toHaveBeenCalled();
   });
 
-  it('Shift+H sends nothing until the confirmation is accepted', () => {
+  it('Shift+H sends nothing until the confirmation is accepted', async () => {
     sendCommand.mockClear();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     press('h', { shiftKey: true });
-    expect(confirmSpy).toHaveBeenCalled();
+    await settle();
+    await answer(false);
     expect(sendCommand).not.toHaveBeenCalled();
 
-    confirmSpy.mockReturnValue(true);
     press('h', { shiftKey: true });
+    await settle();
+    await answer(true);
     expect(sendCommand).toHaveBeenCalledWith(1026, { homed_axes: 'xyz' });
-
-    confirmSpy.mockRestore();
     onCommandResponse(1026);
   });
 
-  it('a held (repeated) Shift+S never re-sends the stop command', () => {
+  it('Escape cancels the confirmation', async () => {
     sendCommand.mockClear();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    press('s', { shiftKey: true, repeat: true });
-    expect(confirmSpy).not.toHaveBeenCalled();
+    press('s', { shiftKey: true });
+    await settle();
+    expect(dialogOpen()).toBe(true);
+    press('Escape');
+    await settle();
+    expect(dialogOpen()).toBe(false);
     expect(sendCommand).not.toHaveBeenCalled();
-    confirmSpy.mockRestore();
   });
 
-  it('never fires a printer action while a text input has focus', () => {
+  it('no shortcut fires while a confirmation is open', async () => {
+    sendCommand.mockClear();
+    press('s', { shiftKey: true });
+    await settle();
+    expect(dialogOpen()).toBe(true);
+    press('p', { shiftKey: true });
+    press('4');
+    expect(sendCommand).not.toHaveBeenCalled();
+    expect(document.getElementById('dashboard')?.classList.contains('hidden')).toBe(false);
+    await answer(false);
+  });
+
+  it('a held (repeated) Shift+S never re-sends the stop command', async () => {
+    sendCommand.mockClear();
+    press('s', { shiftKey: true, repeat: true });
+    await settle();
+    expect(dialogOpen()).toBe(false);
+    expect(sendCommand).not.toHaveBeenCalled();
+  });
+
+  it('never fires a printer action while a text input has focus', async () => {
     sendCommand.mockClear();
     const filter = document.getElementById('files-filter') as HTMLInputElement;
     filter.focus();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     press('p', { shiftKey: true });
     press('s', { shiftKey: true });
+    await settle();
 
     expect(sendCommand).not.toHaveBeenCalled();
-    expect(confirmSpy).not.toHaveBeenCalled();
-
-    confirmSpy.mockRestore();
+    expect(dialogOpen()).toBe(false);
     filter.blur();
   });
 
-  it('never fires while the camera modal is open', () => {
+  it('never fires while the camera is fullscreen', async () => {
     sendCommand.mockClear();
-    const modal = document.getElementById('camera-modal')!;
-    modal.classList.remove('hidden');
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const modal = document.getElementById('camera-wrap')!;
+    modal.classList.add('camera-pseudo-fs');
 
     press('s', { shiftKey: true });
+    await settle();
 
-    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(dialogOpen()).toBe(false);
     expect(sendCommand).not.toHaveBeenCalled();
-
-    confirmSpy.mockRestore();
-    modal.classList.add('hidden');
+    modal.classList.remove('camera-pseudo-fs');
   });
 });

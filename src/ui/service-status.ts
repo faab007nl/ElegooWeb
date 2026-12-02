@@ -29,10 +29,17 @@ export interface ServiceStatus {
   printerSn: string | null;
   printerIp: string;
   wsClients: number;
-  telegram: string;
+  /** Discord webhook: 'ready' | 'ok' | 'error' | 'disabled'. Absent on an older service. */
+  discord?: string;
+  /** Tapo smart plug: 'disabled' | 'connecting' | 'on' | 'off' | 'unreachable'. */
+  tapo?: string;
   ai: string;
   camera: string;
 }
+
+const DISCORD_OK = ['ready', 'ok'];
+/** The plug answers — on or off are both healthy; off just means the printer has no power. */
+const TAPO_OK = ['on', 'off'];
 
 interface ServiceCheck {
   label: string;
@@ -119,14 +126,19 @@ export function renderServiceStatus(): void {
 
   const s = lastStatus;
 
+  const discordState = s.discord ?? 'disabled';
+
   // Define all services for health check
   const checks: ServiceCheck[] = [
     { label: 'MQTT', state: s.mqtt, okValues: ['connected'] },
-    { label: 'Telegram', state: s.telegram, okValues: ['running'] },
+    { label: 'Discord', state: discordState, okValues: DISCORD_OK },
     { label: 'AI', state: s.ai, okValues: ['monitoring', 'idle'] },
     { label: 'Camera', state: s.camera, okValues: ['available'] },
     { label: 'Printer', state: s.printerSn ? 'ok' : 'err', okValues: ['ok'] },
   ];
+  // Only when a plug is configured — a dashboard without one should not show a red dot.
+  const tapoState = s.tapo ?? 'disabled';
+  if (tapoState !== 'disabled') checks.push({ label: 'Tapo', state: tapoState, okValues: TAPO_OK });
 
   const healthy = checks.filter((c) => isOk(c.state, c.okValues)).length;
   const total = checks.length;
@@ -166,7 +178,8 @@ export function renderServiceStatus(): void {
     ${firmwareBanner}
     <div class="svc-list">
       <div class="svc-item">${dotHtml(isOk(s.mqtt, ['connected']))}<span class="svc-label">MQTT</span><span class="svc-value">${mqttLabel}</span></div>
-      <div class="svc-item">${dotHtml(isOk(s.telegram, ['running']))}<span class="svc-label">Telegram</span><span class="svc-value">${s.telegram}</span></div>
+      <div class="svc-item">${dotHtml(isOk(discordState, DISCORD_OK))}<span class="svc-label">Discord</span><span class="svc-value">${escapeHtml(discordState)}</span></div>
+      ${tapoState !== 'disabled' ? `<div class="svc-item">${dotHtml(isOk(tapoState, TAPO_OK))}<span class="svc-label">Tapo plug</span><span class="svc-value">${escapeHtml(tapoState === 'on' || tapoState === 'off' ? `printer power ${tapoState}` : tapoState)}</span></div>` : ''}
       <div class="svc-item">${dotHtml(isOk(s.ai, ['monitoring', 'idle']))}<span class="svc-label">AI</span><span class="svc-value">${s.ai}</span></div>
       <div class="svc-item">${dotHtml(isOk(s.camera, ['available']))}<span class="svc-label">Camera</span><span class="svc-value">${s.camera}</span></div>
       <div class="svc-item">${dotHtml(!!s.printerSn)}<span class="svc-label">Printer</span><span class="svc-value">${s.printerSn || 'unknown'}</span></div>

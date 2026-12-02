@@ -272,7 +272,7 @@ export class PrintQueue extends EventEmitter {
     };
   }
 
-  add(filename: unknown, source: unknown = 'local'): AddResult {
+  add(filename: unknown, source: unknown = 'local', printTimeSec?: unknown): AddResult {
     if (typeof filename !== 'string' || filename.trim() === '') {
       return { ok: false, message: 'filename is required' };
     }
@@ -289,6 +289,16 @@ export class PrintQueue extends EventEmitter {
       return { ok: false, message: `The queue holds at most ${QUEUE_MAX_ITEMS} jobs` };
     }
     const item: QueueItem = { id: randomUUID(), filename, source, addedAt: this.now() };
+    // The slicer's estimate, as the Files list knows it — only used to show when each job
+    // would start and finish. Anything odd is dropped rather than shown.
+    if (
+      typeof printTimeSec === 'number' &&
+      Number.isFinite(printTimeSec) &&
+      printTimeSec > 0 &&
+      printTimeSec < 30 * 86_400
+    ) {
+      item.printTimeSec = Math.round(printTimeSec);
+    }
     this.items = [...this.items, item];
     this.changed();
     return { ok: true, item: { ...item } };

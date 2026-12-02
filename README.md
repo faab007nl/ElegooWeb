@@ -2,6 +2,9 @@
 
 A web frontend + backend service for Elegoo Centauri Carbon 2 (CC2) FDM printers. The Node.js service maintains a single MQTT connection to the printer and exposes state to browsers via WebSocket, REST API, and Prometheus metrics.
 
+**📖 Full documentation: [`docs/`](docs/README.md)** — dashboard, filament, automation,
+smart plug, AI, notifications, slicers (OrcaSlicer, Spooler), security and the API.
+
 ## Features
 
 - **Two-panel dashboard**: Resizable sidebar + main grid, collapsible/reorderable cards, responsive breakpoints
@@ -14,7 +17,6 @@ A web frontend + backend service for Elegoo Centauri Carbon 2 (CC2) FDM printers
 - **Print management**: File browser with thumbnails/popovers, start dialog, pause/resume/stop, USB support
 - **Zone detection**: Server-side toolhead zone tracking (print area, cutter, purge) for AI/event suppression
 - **AI print monitoring**: Motion-based stall detection, SigLIP zero-shot classification, VLM analysis, zone-aware suppression, customizable labels
-- **Telegram notifications**: Print events, progress updates, camera snapshots, AI alerts, firmware-update progress (one "do not power off" message when the printer starts an OTA flash, one when it completes or fails)
 - **MQTT Log**: Real-time structured log with diff view, method filtering, pinning
 - **Debug panel**: Live state tree with change tracking, watched paths, export
 - **Event log**: Print events, errors, milestones with timestamps and severity
@@ -27,6 +29,13 @@ A web frontend + backend service for Elegoo Centauri Carbon 2 (CC2) FDM printers
 - **Prometheus metrics**: `/api/metrics/prometheus` endpoint for monitoring
 - **PWA support**: Installable app with manifest + service worker
 - **Dark theme**: Modern UI with CSS custom properties, responsive at 1200/800/480px breakpoints
+- **Filament inventory**: Spools with colour names (a learned list), CANVAS slot linking, usage per print, QR labels, refills and stock, statistics
+- **Print queue & scheduling**: Queue with start/finish times per job, start at a set time with a camera bed check, pause schedule with auto-resume
+- **Smart-plug power**: TP-Link Tapo (P100/P110/P115) power button, auto-off after a print, switching around the pause schedule, energy and cost per print
+- **Discord notifications**: Print events, AI alerts, spool and schedule events, power changes, with snapshots
+- **Sign-in and API keys**: Dashboard login; named, revocable API keys with a *slicer only* scope
+- **OrcaSlicer**: Upload and print through `/octoprint` (works through a tunnel on 443) or the Moonraker port
+- **Spoolman-compatible API**: Your spools inside OrcaSlicer with the Spooler plugin, read-only, behind an API key
 
 ## How It Works
 
@@ -102,7 +111,7 @@ cp docker-compose.example.yml docker-compose.yml
 docker compose up -d
 ```
 
-See [`docker-compose.example.yml`](docker-compose.example.yml) for all available environment variables (Telegram, AI monitoring, camera, etc.).
+See [`docker-compose.example.yml`](docker-compose.example.yml) for all available environment variables (Discord, AI monitoring, camera, etc.).
 
 ### Image tags
 
@@ -149,11 +158,18 @@ recreated — about 200 MB and roughly 95 seconds here, and a good deal slower o
 | `CAMERA_ENABLED` | `true` | Enable camera MJPEG proxy |
 | `CAMERA_URL` | `http://<PRINTER_IP>:8080` | Override camera URL. Applies to the `PRINTER_IP` printer only; a saved connection preset uses `http://<its address>:8080` |
 | `CONNECTION_PRESETS_API` | `false` | Allow adding, removing and switching saved printer connection presets from Settings (`/api/printers`). Off by default because the API has **no authentication**: with it on, anyone who can reach the service can re-point it at another address. Listing presets always works. `PRINTER_IP` is always the built-in default preset, and `PRINTER_PASSWORD` is only ever sent to that printer |
+| `AUTH_PASSWORD` | — (auth off) | Turns on authentication: the dashboard asks for a login, and every API, `/ws`, `/mcp`, the compat layers and `:7125` require a credential. Min. 10 characters. **Set this before exposing the service on a domain**, and put HTTPS in front (Cloudflare Tunnel, Caddy, nginx) |
+| `AUTH_USERNAME` | `admin` | Login username |
+| `AUTH_API_KEY` | — | Key for machine clients (slicers via OctoPrint/Moonraker, MCP clients, scripts): send `X-Api-Key: <key>` or `Authorization: Bearer <key>`. Min. 24 characters, e.g. `openssl rand -hex 24`. Full access. Optional: named keys can also be created and revoked in **Settings → API keys & slicers**, including *slicer-only* keys that reach just the Moonraker/OctoPrint surface (stored hashed in `DATA_DIR/api-keys.json`) |
+| `AUTH_SESSION_DAYS` | `30` | How long a login lasts (1–365). Changing `AUTH_PASSWORD` signs every browser out |
+| `TRUST_PROXY` | `false` | `true` behind a reverse proxy or tunnel, so login rate-limiting sees the real client address (`CF-Connecting-IP` / `X-Forwarded-For`). Leave `false` when clients connect directly |
 | `CORS_ALLOWED_ORIGINS` | — (same-origin) | Comma-separated origins allowed to make cross-origin requests to `/api/*`, `/mcp`, `/moonraker/*`, `/octoprint/*` and `:7125`. Unset means **no cross-origin access**. `*` restores the old allow-everything behaviour |
-| `TELEGRAM_BOT_TOKEN` | — | Telegram bot token (enables notifications) |
-| `TELEGRAM_CHAT_ID` | — | Telegram chat ID — where notifications are **sent** |
-| `TELEGRAM_ALLOWED_CHAT_IDS` | `TELEGRAM_CHAT_ID` | Comma-separated numeric sender ids permitted to **issue** bot commands. Anyone else is ignored silently |
 | `PROGRESS_INTERVAL` | `25` | Notify every N% progress |
+| `DISCORD_WEBHOOK_URL` | — | Discord channel webhook (`https://discord.com/api/webhooks/<id>/<token>`). Enables Discord notifications |
+| `DISCORD_MENTION` | — | Optional mention for urgent events, e.g. `<@123…>` or `@here`. Which events are sent, the progress step, snapshots and mentions are chosen in **Settings → Discord notifications** (saved to `DATA_DIR/discord-settings.json`) |
+| `TAPO_IP` | — | Address of the TP-Link Tapo smart plug (P100/P110/P115) the printer is plugged into. Enables the power button, auto-off and power use in reports. Give the plug a fixed address (DHCP reservation) |
+| `TAPO_EMAIL` | — | The TP-Link / Tapo **account** e-mail the plug is registered to (the plug checks it locally; nothing goes to the cloud) |
+| `TAPO_PASSWORD` | — | That account's password. Auto-off after a print, switching around the pause schedule, the 5-minute delays and the electricity price are set in **Settings → Printer power** (`DATA_DIR/power-settings.json`). Power use needs a plug with an energy meter (P110/P115) |
 | `DATA_DIR` | `./data` | Data directory for state, reports, logs |
 | `AI_ENABLED` | `false` | Enable AI print monitoring |
 | `AI_VLM_ENABLED` | `false` | Enable VLM analysis. Opt-in: `AI_ENABLED` alone does **not** turn this on |
@@ -162,10 +178,13 @@ recreated — about 200 MB and roughly 95 seconds here, and a good deal slower o
 | `AI_VLM_BASE_URL` | `http://localhost:11434` | VLM API endpoint (ollama's default port) |
 | `AI_VLM_MODEL` | `llava` | VLM model name |
 | `AI_LOCAL_ENABLED` | `true` | Enable local SigLIP zero-shot classification |
+| `AI_LOCAL_REQUIRE_CONFIRM` | `true` | Local CLIP/SigLIP detections only count toward an alert when the VLM agrees in the same check (when the VLM is configured). If the VLM fails that round, a local detection counts as a warning at most. `false` restores the old behaviour |
 | `AI_LOCAL_MODEL` | `Xenova/siglip-base-patch16-224` | Local classification model |
 | `AI_INTERVAL` | `60` | Seconds between AI analysis |
 | `AI_ALERT_THRESHOLD` | `3` | Consecutive alerts before notification |
 | `AI_ALERT_COOLDOWN` | `300` | Seconds between alert notifications |
+| `AI_VLM_DAILY_LIMIT` | `500` | Vision-model requests per quota day (Gemini free tier ≈ 500, resets at midnight Pacific). The print monitor spreads its checks to stay under it; `0` = no budget. Not applied to Ollama |
+| `AI_VLM_RESERVE` | `20` | Of the daily limit, kept back for the bed check before a scheduled start and for spool photos |
 
 ### Volumes
 
@@ -246,7 +265,7 @@ This creates:
 - systemd unit `elegooweb.service` (auto-start on boot)
 - Default `.env` config at `/opt/elegooweb/.env`
 
-Edit `/opt/elegooweb/.env` to configure printer IP, Telegram, AI monitoring, etc.
+Edit `/opt/elegooweb/.env` to configure printer IP, Discord, AI monitoring, etc.
 
 ```bash
 sudo systemctl status elegooweb       # Check status
@@ -275,8 +294,6 @@ src/
 │   ├── rest-api.ts          # REST API, MJPEG fan-out proxy, Prometheus
 │   ├── config.ts            # Environment-based configuration (.env)
 │   ├── logger.ts            # Winston structured logging with rotation
-│   ├── telegram.ts          # Telegram bot notifications
-│   ├── allowlist.ts         # Who may talk to the Telegram bot
 │   ├── ai-monitor.ts        # AI print monitoring (SigLIP + VLM + motion)
 │   ├── moonraker-compat.ts  # Moonraker API compatibility
 │   ├── moonraker-server.ts  # Moonraker standalone server (:7125)
@@ -355,6 +372,48 @@ Server-side toolhead zone tracking based on `gcode_move.x/y` coordinates:
 
 Used to suppress false AI stall alerts and filament runout events during Canvas filament changes.
 
+## Filament & Spools
+
+The **Filament** tab keeps an inventory of spools and what is loaded in each slot.
+
+- **Usage per print** — filament is measured per slot while printing and charged to the
+  spool assigned to that slot; when a print completes it is corrected to the slicer's own
+  figure. Each print's usage (and cost, if you enter a price) is kept in a history.
+- **Warnings** — a spool below its threshold, an empty spool, or a print that needs more
+  filament than the loaded spools have (in the print dialog and when the print starts;
+  also on Discord).
+- **QR labels instead of RFID** — print a label per spool. Scanning it with a phone
+  opens Load / Unload for that spool; loading into an AMS slot sets the slot's material
+  and colour on the printer, like an Elegoo RFID tag. Labels encode the address they were
+  printed from, so print them from the address you scan from (e.g. your domain).
+- **Re-weigh** a spool (total weight minus the empty-spool weight) to correct it.
+- **Refill** a refillable spool: same spool and QR label, a new fill. Every previous fill
+  (material, colour, amount used, price, dates) stays in the spool's history, and the
+  stats count how many coils you have used up.
+- **Rolls in stock**: one entry per filament with a roll count (e.g. PLA Basic Grey × 5).
+  When the open roll is empty, *Next roll* takes one from stock; a refill can too. Identical
+  separate entries can be combined into one.
+- **Add from a photo**: take a picture of the label (phone camera or webcam) or choose one;
+  the configured vision model (`AI_VLM_*`) pre-fills the form for you to check.
+
+Data lives in `DATA_DIR/spools.json`; the API is `/api/spools` (see `src/server/spool-manager.ts`).
+
+## Pause Schedule
+
+Settings → **Pause schedule**: a pause window per day of the week (e.g. Mon–Fri 23:00 →
+07:00). A running print is paused at the start and **resumed automatically** at the end;
+a print that will finish within a set number of minutes is left running, a print you resume
+by hand stays running, and *Skip once* on the print card skips a night (or resumes now).
+Optionally the printer light goes off for the window. Discord reports each action.
+
+**Start at a set time**: in the print dialog, tick *Start at a set time*, pick the time (up
+to 2 days ahead; it suggests the end of your pause window — the next morning) and confirm
+the bed is clear. Just before starting, the service switches the light on, takes a camera
+frame and asks the vision model whether the plate is clear; anything but a confident "clear"
+cancels the start. It is also cancelled if another print ran in the meantime, the printer
+is busy, or the time passed while the service was down. You are told either way; a banner
+on the print card shows the pending start, with Cancel.
+
 ## AI Print Monitoring
 
 Enable with `AI_ENABLED=true`. Three detection backends run in parallel:
@@ -367,7 +426,7 @@ Enable with `AI_ENABLED=true`. Three detection backends run in parallel:
 
 **Zone-aware filtering**: Analysis only runs when `sub_status === 2075` (Printing) AND `zones.current === 'print_area'`. Skipped during heating, filament changes, and when the toolhead is in the cutter/purge area.
 
-**Alert logic**: Each cycle, critical issues add +2 and warnings add +1 to a consecutive counter (OK decays by -1). When the counter reaches `AI_ALERT_THRESHOLD` (default 3), an alert fires and is sent to Telegram (if configured) with a camera snapshot. Alerts are rate-limited by `AI_ALERT_COOLDOWN` (default 300s).
+**Alert logic**: Each cycle, critical issues add +2 and warnings add +1 to a consecutive counter (OK decays by -1). When the counter reaches `AI_ALERT_THRESHOLD` (default 3), an alert fires and is sent to Discord (if configured) with a camera snapshot. Alerts are rate-limited by `AI_ALERT_COOLDOWN` (default 300s).
 
 **Charts**: AI data is shown as 5 score groups: Print in Progress, Spaghetti/Failure, Empty Bed, Paused/Stopped, Other — plus a motion percentage line.
 
@@ -382,3 +441,49 @@ Enable with `AI_ENABLED=true`. Three detection backends run in parallel:
 ## License
 
 MIT
+
+## Connecting OrcaSlicer
+
+OrcaSlicer's **Octo/Klipper** host type talks to the service's OctoPrint-compatible API —
+the same one Moonraker offers a Klipper printer — for *Test*, *Upload* and
+*Upload and print*.
+
+1. With sign-in on (`AUTH_PASSWORD`), create a key in **Settings → API keys & slicers**
+   with scope *Slicer only*. The key is shown once.
+2. In OrcaSlicer, open the printer's connection settings (*Physical printer*), choose host
+   type **Octo/Klipper**, paste the key as *API Key*, and set the host to one of:
+
+   | Host | When |
+   | --- | --- |
+   | `https://<your domain>/octoprint` | Through the HTTPS address you already use for the dashboard (port 443, e.g. a Cloudflare Tunnel) — no extra port to open |
+   | `http://<service LAN address>:7125` | On the same network, straight to the Moonraker port — faster, no upload size limit |
+
+3. **Test**, then **Upload** or **Upload and print**. *Upload and print* starts the print
+   at once — clear the bed first.
+
+Through Cloudflare, an upload is limited to **100 MB** (free plan), and a request that
+takes longer than about **100 s** is cut off. The service answers only after it has passed
+the file on to the printer, so a large file on a slow link can show an error in OrcaSlicer
+although it arrived — check the printer's file list before uploading again.
+
+### Your spools in OrcaSlicer (Spooler)
+
+[Spooler](https://github.com/bloodf/spooler) is an OrcaSlicer plugin (OrcaSlicer 2.5+) that
+lists your spools inside OrcaSlicer and turns them into filament presets. It reads
+Spoolman; the service answers as a **read-only Spoolman** at `/spoolman`, built from the
+Filament tab — no Spoolman install needed.
+
+- Spoolman address in Spooler: `https://spooler:<key>@<your domain>/spoolman` — any user
+  name, a key from Settings → API keys as the password (a *Slicer only* key is enough).
+  Spooler sends it as HTTP Basic auth, which the service accepts for API keys.
+- **Test** should answer “Connected to Spoolman elegoo-web (read-only)”.
+- **Behind Cloudflare:** Spooler's HTTP client (Python `urllib`) is blocked by Cloudflare's
+  *Browser Integrity Check* — Spooler reports HTTP 403, Cloudflare `error code: 1010`.
+  Add a Configuration Rule: *URI Path starts with `/spoolman`* → *Browser Integrity Check:
+  Off*. The API key still guards the path. If it persists, Security → Events names the
+  rule that blocked it.
+- Don't add the printer in Spooler: the service already knows which spool is in which
+  slot, and a second MQTT client can push the service's connection off the printer.
+- Read-only: edits in Spooler are refused (HTTP 403). Edit spools in the Filament tab.
+  Without the Spoolman WebSocket, Spooler refreshes on its timer (30 s by default).
+

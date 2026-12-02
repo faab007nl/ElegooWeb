@@ -15,6 +15,8 @@ The MCP server uses [StreamableHTTP](https://modelcontextprotocol.io/specificati
 
 Each session gets its own MCP server instance with access to the shared printer state and MQTT bridge.
 
+**Authentication.** When the service runs with `AUTH_PASSWORD` set, `/mcp` requires a credential: send `AUTH_API_KEY` as `Authorization: Bearer <key>` (or `X-Api-Key: <key>`) on every request. Without one the endpoint answers `401`.
+
 ## Resources
 
 Read-only data exposed as MCP resources for context retrieval.
@@ -52,7 +54,7 @@ Read-only data exposed as MCP resources for context retrieval.
 | `set_temperature` | `nozzle?` (0-300°C), `bed?` (0-120°C) | Set nozzle and/or bed temperature |
 | `fan` | `name` (part\|aux\|case), `speed` (0-100%) | Set fan speed |
 | `speed_mode` | `mode` (silent\|balanced\|sport\|ludicrous) | Set print speed mode |
-| `led` | `on` (boolean) | Toggle LED light on/off |
+| `led` | `on` (boolean) | Toggle LED light on/off — `on: false` is refused while a print is actively running (the AI monitor needs the light) |
 | `home` | `axes?` (xy\|z\|xyz, default xyz) | Home printer axes |
 | `move` | `axis` (x\|y\|z), `distance` (mm) | Jog a single axis (negative = reverse) |
 

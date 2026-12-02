@@ -687,3 +687,38 @@ export function openFilamentEditor(
 
   modal.classList.remove('hidden');
 }
+
+/** Filament names the printer knows (FILAMENT_DB keys), for the spool editor. */
+export function filamentNames(): string[] {
+  return Object.keys(FILAMENT_DB);
+}
+
+/**
+ * Write a spool's filament to a Canvas slot — what Elegoo's RFID does when a tagged spool
+ * is inserted. Same command (2003) and payload as the editor's Save above. Returns false
+ * when the material is not one the printer knows (nothing is sent).
+ */
+export function writeTrayFilament(
+  client: CommandSender,
+  canvasId: number,
+  trayId: number,
+  spool: { material: string; color: string; brand: string },
+): boolean {
+  const def =
+    FILAMENT_DB[spool.material] ??
+    Object.values(FILAMENT_DB).find((d) => d.name.toUpperCase() === spool.material.toUpperCase());
+  if (!def) return false;
+  const brand = /elegoo/i.test(spool.brand) ? 'ELEGOO' : 'Generic';
+  client.sendCommand(2003, {
+    canvas_id: canvasId,
+    tray_id: trayId,
+    brand,
+    filament_type: def.type,
+    filament_name: def.name,
+    filament_code: def.code,
+    filament_color: `#${spool.color.replace('#', '').toUpperCase()}`,
+    filament_min_temp: def.temperature.min,
+    filament_max_temp: def.temperature.max,
+  });
+  return true;
+}

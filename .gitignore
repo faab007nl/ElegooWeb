@@ -17,3 +17,6 @@ data/
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 .claude/scheduled_tasks.json
+
+# Local hand-over notes with this installation's addresses and serial — never commit.
+HANDOFF.md

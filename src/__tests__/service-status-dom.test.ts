@@ -33,7 +33,7 @@ const BASE: ServiceStatus = {
   printerSn: null,
   printerIp: '192.0.2.10',
   wsClients: 1,
-  telegram: 'disabled',
+  discord: 'disabled',
   ai: 'disabled',
   camera: 'available',
 };

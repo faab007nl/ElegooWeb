@@ -36,6 +36,8 @@ export interface SelectFilter<T> {
   options: ReadonlyArray<{ value: string; label: string }>;
   /** Called only when the selection is not `all`. */
   match: (item: T, value: string) => boolean;
+  /** Selection until the user picks one (then their choice is persisted). Default `all`. */
+  defaultValue?: string;
 }
 
 export interface ListControlsOptions<T> {
@@ -81,7 +83,10 @@ export function createListControls<T>(options: ListControlsOptions<T>): ListCont
   let query = '';
   const selectValues = new Map<string, string>();
   for (const select of options.selects ?? []) {
-    selectValues.set(select.id, getListSelect(`${id}.${select.id}`) ?? 'all');
+    selectValues.set(
+      select.id,
+      getListSelect(`${id}.${select.id}`) ?? select.defaultValue ?? 'all',
+    );
   }
 
   container.classList.add('list-controls');

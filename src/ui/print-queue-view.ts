@@ -102,3 +102,33 @@ export function queueRows(queue: QueueSnapshot | null): QueueRow[] {
     canMoveDown: index < last,
   }));
 }
+
+/** When a queued job would start and finish, if the jobs before it run back to back. */
+export interface QueueTime {
+  startAt: number | null;
+  endAt: number | null;
+  printTimeSec: number | null;
+}
+
+/**
+ * Times for the queue in its current order. The first job starts when the current print
+ * ends (now + its remaining time) or now when idle; each next one when the one before it
+ * ends. A job with no known print time has a start but no end, and every job after it
+ * has neither — the chain is only as good as its weakest estimate. Time to clear the bed
+ * between jobs, and pause-schedule windows, are not included. Exported for tests.
+ */
+export function queueTimes(
+  items: ReadonlyArray<{ filename: string; printTimeSec?: number }>,
+  now: number,
+  currentRemainingSec: number | null,
+  lookup: (filename: string) => number | undefined = () => undefined,
+): QueueTime[] {
+  let t: number | null = now + Math.max(0, currentRemainingSec ?? 0) * 1000;
+  return items.map((item) => {
+    const sec = item.printTimeSec ?? lookup(item.filename) ?? null;
+    const startAt = t;
+    const endAt = startAt != null && sec ? startAt + sec * 1000 : null;
+    t = endAt;
+    return { startAt, endAt, printTimeSec: sec };
+  });
+}

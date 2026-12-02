@@ -266,3 +266,22 @@ describe('directionIndicator', () => {
     expect(directionIndicator('asc')).not.toBe(directionIndicator('desc'));
   });
 });
+
+describe('printedIndex', () => {
+  it('counts completed prints by base name and remembers the latest attempt', async () => {
+    const { printedIndex, printedKey } = await import('../ui/list-sort');
+    const idx = printedIndex([
+      { filename: 'Benchy.gcode', status: 'completed', begin_time: 10, end_time: 20 },
+      { filename: 'parts/benchy.gcode', status: 'completed', begin_time: 30, end_time: 40 },
+      { filename: 'Benchy.gcode', status: 'failed', begin_time: 50, end_time: 60 },
+      { filename: 'bracket.gcode', status: 'stopped', begin_time: 5, end_time: 6 },
+    ]);
+    expect(idx.get(printedKey('Benchy.gcode'))).toMatchObject({
+      completed: 2,
+      lastCompleted: 40,
+      lastStatus: 'failed',
+    });
+    expect(idx.get('bracket.gcode')).toMatchObject({ completed: 0, lastStatus: 'stopped' });
+    expect(idx.has('other.gcode')).toBe(false);
+  });
+});

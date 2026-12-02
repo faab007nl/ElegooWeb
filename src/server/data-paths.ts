@@ -78,6 +78,51 @@ export function printQueueFile(): string {
   return join(dataDir, 'print-queue.json');
 }
 
+/** A print scheduled to start at a set time (scheduled-start.ts). */
+export function scheduledStartFile(): string {
+  return join(dataDir, 'scheduled-start.json');
+}
+
+/** Pause schedule: weekly windows + skip/paused state (print-schedule.ts). */
+export function scheduleFile(): string {
+  return join(dataDir, 'print-schedule.json');
+}
+
+/** Spool inventory, slot assignments and usage history (spool-manager.ts). */
+export function spoolsPath(): string {
+  return join(dataDir, 'spools.json');
+}
+
+/** Camera share links (hashes only, never the tokens). */
+export function shareLinksPath(): string {
+  return join(dataDir, 'share-links.json');
+}
+
+/** Random per-install secret that signs login sessions (auth.ts). Mode 600. */
+export function authSecretPath(): string {
+  return join(dataDir, 'auth-secret');
+}
+
+/** Discord notification preferences, edited from the Settings tab. */
+export function discordSettingsPath(): string {
+  return join(dataDir, 'discord-settings.json');
+}
+
+/** Vision-model (Gemini) calls counted per quota day — vision-budget.ts. */
+export function visionUsagePath(): string {
+  return join(dataDir, 'vision-usage.json');
+}
+
+/** Smart-plug power options (auto-off, schedule) — power-manager.ts. */
+export function powerSettingsPath(): string {
+  return join(dataDir, 'power-settings.json');
+}
+
+/** Named API keys (hashes only) — api-keys.ts. Mode 600. */
+export function apiKeysPath(): string {
+  return join(dataDir, 'api-keys.json');
+}
+
 /** Reset to the default. For tests only. */
 export function resetDataPathsForTest(): void {
   dataDir = DEFAULT_DATA_DIR;

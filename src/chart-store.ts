@@ -86,8 +86,8 @@ export class ChartStore {
     for (const [, series] of this.series) {
       series.data = [];
     }
-    // Replay all points
-    for (const point of points) {
+    // Replay the points — only the newest MAX_POINTS, the same cap live data keeps.
+    for (const point of points.slice(-MAX_POINTS)) {
       for (const [key, value] of Object.entries(point.values)) {
         const series = this.series.get(key);
         if (series) {

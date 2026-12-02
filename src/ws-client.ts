@@ -31,6 +31,8 @@ export interface WsClientOptions {
   onAIAnalysis?: (data: Record<string, unknown>) => void;
   /** Called with AI alerts (threshold reached) */
   onAIAlert?: (data: Record<string, unknown>) => void;
+  /** "AI detection might not be available during this print" (Gemini budget) */
+  onAIBudget?: (data: Record<string, unknown>) => void;
   /** Called with AI chart data (motion + classification scores) */
   onAIChartData?: (t: number, motion: number, scores: Record<string, number>) => void;
   /** Called with event log entries */
@@ -52,6 +54,19 @@ export interface WsClientOptions {
   ) => void;
   /** Called when the service's print queue changes (ELEG-35) */
   onPrintQueue?: (queue: unknown) => void;
+  /** Spool inventory changed (spool-manager.ts) */
+  onSpools?: (data: unknown) => void;
+  /** Spool low / empty / not enough for this print */
+  onSpoolAlert?: (data: Record<string, unknown>) => void;
+  /** The AMS link unloaded / auto-matched a spool, or needs the user to pick one */
+  onSpoolAms?: (data: Record<string, unknown>) => void;
+  /** Pause schedule status changed / acted (print-schedule.ts) */
+  onSchedule?: (status: unknown) => void;
+  onScheduleEvent?: (data: Record<string, unknown>) => void;
+  onScheduledStart?: (status: unknown) => void;
+  /** Smart-plug power status / an automatic switch (power-manager.ts) */
+  onPower?: (status: unknown) => void;
+  onPowerEvent?: (data: Record<string, unknown>) => void;
   /** Called when toolhead enters a different zone */
   onZoneChange?: (data: {
     from: string;
@@ -60,6 +75,20 @@ export interface WsClientOptions {
     y: number;
     timestamp: number;
   }) => void;
+}
+
+/** When authentication is on and this browser is no longer signed in, go to /login. */
+async function redirectIfSignedOut(): Promise<void> {
+  try {
+    const res = await fetch('/api/auth/status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const s = (await res.json()) as { enabled: boolean; authenticated: boolean };
+    if (s.enabled && !s.authenticated) {
+      location.assign(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);
+    }
+  } catch {
+    /* service unreachable — the normal reconnect handles it */
+  }
 }
 
 export class WsClient {
@@ -96,6 +125,9 @@ export class WsClient {
 
     this.ws.onclose = () => {
       this.opts.onStateChange('disconnected');
+      // A refused handshake looks like any other close. If the session has expired, go
+      // to the login page instead of retrying forever.
+      void redirectIfSignedOut();
       this.scheduleReconnect();
     };
   }
@@ -181,6 +213,11 @@ export class WsClient {
         break;
       }
 
+      case 'ai_budget': {
+        this.opts.onAIBudget?.(msg);
+        break;
+      }
+
       case 'ai_chart_data': {
         const t = msg.t as number;
         const motion = msg.motion as number;
@@ -240,6 +277,46 @@ export class WsClient {
 
       case 'print_queue': {
         this.opts.onPrintQueue?.(msg.queue);
+        break;
+      }
+
+      case 'spools': {
+        this.opts.onSpools?.(msg.data);
+        break;
+      }
+
+      case 'spool_alert': {
+        this.opts.onSpoolAlert?.(msg);
+        break;
+      }
+
+      case 'spool_ams': {
+        this.opts.onSpoolAms?.(msg);
+        break;
+      }
+
+      case 'schedule': {
+        this.opts.onSchedule?.(msg.status);
+        break;
+      }
+
+      case 'scheduled_start': {
+        this.opts.onScheduledStart?.(msg.status);
+        break;
+      }
+
+      case 'schedule_event': {
+        this.opts.onScheduleEvent?.(msg);
+        break;
+      }
+
+      case 'power': {
+        this.opts.onPower?.(msg.status);
+        break;
+      }
+
+      case 'power_event': {
+        this.opts.onPowerEvent?.(msg);
         break;
       }
 

@@ -15,9 +15,9 @@ follows from that.
                                       │
    ┌──────────┬──────────┬────────────┼─────────────┬──────────────┬──────────┐
    │          │          │            │             │              │          │
- /ws       /api/*      /mcp      /octoprint/*   /moonraker/*   :7125      Telegram
-ws-       rest-api   mcp-       octoprint-     moonraker-    moonraker-  telegram.ts
-transport   .ts      server.ts   compat.ts      compat.ts     server.ts  + telegram/
+ /ws       /api/*      /mcp      /octoprint/*   /moonraker/*   :7125      Discord
+ws-       rest-api   mcp-       octoprint-     moonraker-    moonraker-  discord.ts
+transport   .ts      server.ts   compat.ts      compat.ts     server.ts  (webhook)
 ```
 
 `src/server/index.ts` wires exactly one of each and is the only place that does. Read
@@ -31,7 +31,15 @@ it first: it is ~220 lines and is the whole composition.
 | `MOONRAKER_PORT` (7125) | `moonraker-server.ts` | a **dedicated** Moonraker endpoint on its own port, for clients (Mainsail, Fluidd, KlipperScreen) that expect Moonraker at the root |
 
 So the Moonraker compatibility layer exists **twice**, deliberately: path-prefixed on
-8088 and root-level on 7125. A change to Moonraker behaviour usually belongs in
+8088 and root-level on 7125.
+
+**Slicer uploads** (OrcaSlicer's "Octo/Klipper" host, OctoPrint's
+`POST /api/files/local`) are handled by `MoonrakerServer.handleFileUpload` on **both**
+ports: at the root on 7125, and as `/octoprint/api/files/local` on 8088 (index.ts calls
+`moonrakerServer.handleOctoPrintUpload`). The 8088 route is what lets a slicer work
+through the tunnel on 443 with the host set to `https://<domain>/octoprint` — no 7125
+port-forward. `octoprint-compat.ts` itself has no upload; `isOctoPrintUpload` is the one
+path matcher both ports use. A change to Moonraker behaviour usually belongs in
 `moonraker-compat.ts` (shared logic) rather than in one of the two entry points.
 
 Dispatch on 8088 is **ordered prefix matching in a single handler**, not a router

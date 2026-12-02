@@ -15,6 +15,7 @@ import {
   type ServerResponse,
 } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
+import { gateRequest, isAuthorized } from './auth.js';
 
 /** WebSocket with keepalive tracking */
 interface AliveWebSocket extends WebSocket {
@@ -48,7 +49,7 @@ import {
 } from './compat-auth.js';
 import type { FanInfo } from '../types.js';
 import { MOONRAKER_VERSION, AVAILABLE_OBJECTS, queryObjects } from './moonraker-compat.js';
-import { createOctoPrintRouter } from './octoprint-compat.js';
+import { createOctoPrintRouter, isOctoPrintUpload } from './octoprint-compat.js';
 import { getLogger } from './logger.js';
 import { cacheGcodeBuffer } from './rest-api.js';
 
@@ -281,7 +282,12 @@ export class MoonrakerServer {
     this.httpServer = createServer((req, res) => this.handleHttp(req, res));
 
     // ── WebSocket Server ──
-    this.wss = new WebSocketServer({ server: this.httpServer, path: '/websocket' });
+    // Auth (auth.ts): API key header or the dashboard's session cookie (same host).
+    this.wss = new WebSocketServer({
+      server: this.httpServer,
+      path: '/websocket',
+      verifyClient: ({ req }: { req: IncomingMessage }) => isAuthorized(req, 'moonraker'),
+    });
     // Also accept connections at root path for clients that connect to ws://host:7125/
     const wssRoot = new WebSocketServer({ noServer: true });
     this.httpServer.on('upgrade', (req, socket, head) => {
@@ -290,7 +296,12 @@ export class MoonrakerServer {
         // Let the primary WSS handle it
         return;
       }
-      // Accept all other upgrade paths (/, /klippy, etc.)
+      // Accept all other upgrade paths (/, /klippy, etc.) — when authorised.
+      if (!isAuthorized(req, 'moonraker')) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wssRoot.handleUpgrade(req, socket, head, (ws) => {
         wssRoot.emit('connection', ws, req);
       });
@@ -1209,6 +1220,7 @@ export class MoonrakerServer {
 
   // ── HTTP REST handler ──
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
+    if (!gateRequest(req, res, 'moonraker')) return;
     const method = req.method || 'GET';
     const fullUrl = req.url || '';
     const [urlPath] = fullUrl.split('?');
@@ -1232,6 +1244,14 @@ export class MoonrakerServer {
     if (method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    // --- OctoPrint-style upload: POST /api/files/local (OrcaSlicer's "Octo/Klipper" host) ---
+    // Real Moonraker answers this through its octoprint_compat component, which is what
+    // OrcaSlicer, PrusaSlicer and Cura use for "Upload" / "Upload and print".
+    if (method === 'POST' && isOctoPrintUpload(urlPath, '')) {
+      this.handleFileUpload(req, res, 'octoprint');
       return;
     }
 
@@ -2220,9 +2240,19 @@ export class MoonrakerServer {
     proxyReq.end();
   }
 
+  /** OctoPrint-style upload arriving on the main port (`/octoprint/api/files/local`). */
+  handleOctoPrintUpload(req: IncomingMessage, res: ServerResponse): void {
+    this.handleFileUpload(req, res, 'octoprint');
+  }
+
   // ── File upload proxy ──────────────────────────────────────────
   // POST /server/files/upload  (multipart/form-data: file, path, root, print)
-  private handleFileUpload(req: IncomingMessage, res: ServerResponse): void {
+  // POST /api/files/local      (OctoPrint: file, path, print, select) — `octoprint` flavour
+  private handleFileUpload(
+    req: IncomingMessage,
+    res: ServerResponse,
+    flavour: 'moonraker' | 'octoprint' = 'moonraker',
+  ): void {
     const contentType = req.headers['content-type'] || '';
     const boundaryMatch = contentType.match(/boundary=(.+?)(?:;|$)/);
     if (!boundaryMatch) {
@@ -2251,7 +2281,7 @@ export class MoonrakerServer {
           } else if (part.name === 'path') {
             path = part.data.toString('utf-8');
           } else if (part.name === 'print') {
-            startPrint = part.data.toString('utf-8') === 'true';
+            startPrint = part.data.toString('utf-8').trim().toLowerCase() === 'true';
           }
         }
 
@@ -2331,17 +2361,37 @@ export class MoonrakerServer {
           this.bridge.sendCommand(1020, { filename: fileName, storage_media: 'local' });
         }
 
-        jsonResult(res, {
-          item: {
-            path: fullPath,
-            root: 'gcodes',
-            modified: Date.now() / 1000,
-            size: totalBytes,
-            permissions: 'rw',
-          },
-          print_started: startPrint,
-          action: 'create_file',
-        });
+        if (flavour === 'octoprint') {
+          // OctoPrint's answer to an upload: 201 with the stored file. Slicers only look
+          // at the status, but the shape matches Moonraker's octoprint_compat.
+          // Not wrapped in Moonraker's `{ result }` — this is OctoPrint's API.
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              done: true,
+              files: {
+                local: {
+                  name: fileName,
+                  origin: 'local',
+                  path: fullPath,
+                  refs: { resource: `/api/files/local/${encodeURIComponent(fullPath)}` },
+                },
+              },
+            }),
+          );
+        } else {
+          jsonResult(res, {
+            item: {
+              path: fullPath,
+              root: 'gcodes',
+              modified: Date.now() / 1000,
+              size: totalBytes,
+              permissions: 'rw',
+            },
+            print_started: startPrint,
+            action: 'create_file',
+          });
+        }
 
         // Notify WS clients about file change
         for (const client of this.clients.values()) {

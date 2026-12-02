@@ -39,8 +39,42 @@ let aiConfig: Record<string, unknown> | null = null;
 /** Update the AI panel with the current service-reported AI status and config */
 export function updateAIStatus(status: string, config?: Record<string, unknown> | null): void {
   aiServiceStatus = status;
-  if (config) aiConfig = config;
+  if (config) {
+    aiConfig = config;
+    // A page that connects mid-print gets the warning in force, without a toast.
+    showBudgetBanner((config.budgetWarning as Record<string, unknown> | null) ?? null);
+  }
   renderAIPanel();
+}
+
+/**
+ * "AI detection might not be available during this print" — the Gemini budget cannot
+ * cover the print (ai-monitor.ts checkBudget). A banner while it holds, plus a toast
+ * when it is announced live.
+ */
+export function handleBudgetWarning(data: Record<string, unknown>): void {
+  showBudgetBanner(data);
+  const msg = typeof data.message === 'string' ? data.message : '';
+  if (msg) toast(msg, data.level === 'ok' ? 'success' : 'warning');
+}
+
+let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showBudgetBanner(w: Record<string, unknown> | null): void {
+  const el = document.getElementById('ai-budget-banner');
+  if (!el) return;
+  if (budgetTimer) clearTimeout(budgetTimer);
+  const resetAt = typeof w?.resetAt === 'number' ? w.resetAt : 0;
+  const active = !!w && w.level !== 'ok' && typeof w.message === 'string' && w.message !== '';
+  if (!active || (resetAt && resetAt <= Date.now())) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = `🤖 ${w.message as string}`;
+  el.classList.toggle('ai-budget-out', w.level === 'unavailable');
+  el.classList.remove('hidden');
+  // The service says so too, but don't leave a stale banner if that message is missed.
+  if (resetAt) budgetTimer = setTimeout(() => el.classList.add('hidden'), resetAt - Date.now());
 }
 
 export function handleAIAnalysis(data: Record<string, unknown>): void {

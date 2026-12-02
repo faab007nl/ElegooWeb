@@ -8,6 +8,7 @@ import {
   createOctoPrintRouter,
   getOctoPrintState,
   getTemperatureData,
+  isOctoPrintUpload,
 } from '../octoprint-compat.js';
 import type { PrinterStatus } from '../../types.js';
 
@@ -329,5 +330,20 @@ describe('createOctoPrintRouter — REST endpoints', () => {
     const result = body() as { progress: { completion: number }; state: string };
     expect(result.progress.completion).toBe(63);
     expect(result.state).toBe('Paused');
+  });
+});
+
+// OrcaSlicer's "Octo/Klipper" host uploads here: on 7125 at the root, on the main port
+// (and so through the tunnel on 443) under /octoprint. Both reach the same upload code.
+describe('isOctoPrintUpload', () => {
+  it('matches the upload paths on both ports, with or without a query string', () => {
+    expect(isOctoPrintUpload('/octoprint/api/files/local')).toBe(true);
+    expect(isOctoPrintUpload('/octoprint/api/files/sdcard?x=1')).toBe(true);
+    expect(isOctoPrintUpload('/api/files/local', '')).toBe(true);
+  });
+  it('does not match other file routes', () => {
+    expect(isOctoPrintUpload('/octoprint/api/files')).toBe(false);
+    expect(isOctoPrintUpload('/octoprint/api/files/local/part.gcode')).toBe(false);
+    expect(isOctoPrintUpload('/api/files/local')).toBe(false);
   });
 });

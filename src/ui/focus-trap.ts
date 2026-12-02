@@ -119,6 +119,10 @@ export function createFocusTrap(
   const undoInert = makeBackgroundInert(container);
 
   function onKeydown(e: KeyboardEvent): void {
+    // A dialog opened on top of this one (e.g. a confirmation over the Share dialog) makes
+    // this container inert. Stand down while it does: otherwise Escape would close both,
+    // and Tab would drag focus back here from the dialog the user is answering.
+    if (container.closest('[inert]')) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       options.onEscape?.();

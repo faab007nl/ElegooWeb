@@ -14,8 +14,6 @@ import { loadConfig } from '../config.js';
  * cannot pass because loadConfig threw for an unrelated reason:
  *   - SERVICE_PORT out of range, and non-numeric
  *   - MOONRAKER_PORT out of range, and non-numeric
- *   - TELEGRAM_CHAT_ID non-numeric
- *   - TELEGRAM_ALLOWED_CHAT_IDS that parses to nothing
  *   - PRINTER_IP well-formed but with an octet above 255 (ELEG-103) — the one PRINTER_IP
  *     refusal config-defaults.test.ts does not pin. It matches on the variable name and
  *     the word "octet", not the full message, so the shared-validator refactor (ELEG-106)
@@ -77,35 +75,6 @@ describe('MOONRAKER_PORT validation', () => {
   it('accepts a valid port', () => {
     process.env.MOONRAKER_PORT = '7200';
     expect(loadConfig().moonrakerPort).toBe(7200);
-  });
-});
-
-describe('TELEGRAM_CHAT_ID validation', () => {
-  it('refuses a non-numeric chat id', () => {
-    process.env.TELEGRAM_CHAT_ID = 'not-a-chat-id';
-    expect(() => loadConfig()).toThrow(/TELEGRAM_CHAT_ID/);
-  });
-
-  it('accepts a numeric chat id', () => {
-    process.env.TELEGRAM_CHAT_ID = '900000001';
-    expect(loadConfig().telegramChatId).toBe('900000001');
-  });
-
-  it('accepts a negative (channel) chat id', () => {
-    process.env.TELEGRAM_CHAT_ID = '-900000001';
-    expect(loadConfig().telegramChatId).toBe('-900000001');
-  });
-});
-
-describe('TELEGRAM_ALLOWED_CHAT_IDS validation', () => {
-  it('refuses a list that parses to no valid numeric id', () => {
-    process.env.TELEGRAM_ALLOWED_CHAT_IDS = 'not,valid,ids';
-    expect(() => loadConfig()).toThrow(/TELEGRAM_ALLOWED_CHAT_IDS/);
-  });
-
-  it('accepts a valid comma-separated list', () => {
-    process.env.TELEGRAM_ALLOWED_CHAT_IDS = '900000001,900000002';
-    expect(loadConfig().telegramAllowedChatIds).toEqual(['900000001', '900000002']);
   });
 });
 

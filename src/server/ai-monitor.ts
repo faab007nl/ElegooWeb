@@ -14,6 +14,15 @@
  * Consecutive warnings trigger alerts sent to Telegram and WS clients.
  */
 
+import {
+  type CoverageLevel,
+  formatDuration,
+  noteVisionRequest,
+  noteVisionStatus,
+  printCoverage,
+  visionUsage,
+  vlmDecision,
+} from './vision-budget.js';
 import { EventEmitter } from 'events';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { join, dirname } from 'path';
@@ -45,6 +54,69 @@ export interface AIAnalysis {
   classificationScores?: Record<string, number>;
   /** Raw per-label scores from zero-shot classification (0-1) */
   labelScores?: Array<{ label: string; score: number }>;
+  /** The analyzer errored (e.g. the VLM API refused) — its "ok" means nothing. */
+  failed?: boolean;
+}
+
+type Severity = 'ok' | 'warning' | 'critical';
+
+/**
+ * What one analysis round counts as toward an alert.
+ *
+ * The local zero-shot model (SigLIP/CLIP) is fast but noisy: on a CC2 it scored "blob" and
+ * "stringing" at 30–50% on frames the VLM described as a normal print, and with critical
+ * counting double, two such frames were an alert. With `requireConfirm` (default) the VLM
+ * is the judge whenever it ran this round:
+ *
+ * - VLM ran and says ok → the local verdict does not count (it is still logged/charted);
+ * - VLM ran and sees a problem → both count, as before;
+ * - VLM skipped this round to stay in the daily budget (vision-budget.ts) → the local
+ *   verdict does not count either: on its own it is too noisy to alert on, and with
+ *   pacing most rounds have no VLM call;
+ * - VLM enabled but failed this round → local counts at most as a warning (never double);
+ * - VLM not configured at all → local counts as it always did.
+ *
+ * Motion (stall) detection is never vetoed. Exported for tests.
+ */
+export function scoreRound(
+  results: AIAnalysis[],
+  opts: { requireConfirm: boolean; vlmEnabled: boolean; vlmSkipped?: boolean },
+): { status: Severity; counted: AIAnalysis[]; vetoed: AIAnalysis[] } {
+  const vlm = results.find((r) => r.source === 'vlm' && !r.failed);
+  const counted: AIAnalysis[] = [];
+  const vetoed: AIAnalysis[] = [];
+  let status: Severity = 'ok';
+  const raise = (s: Severity) => {
+    if (s === 'critical' || (s === 'warning' && status === 'ok')) status = s;
+  };
+  for (const r of results) {
+    if (r.failed) continue;
+    let eff: Severity = r.status;
+    if (r.source === 'local' && r.status !== 'ok' && opts.requireConfirm && opts.vlmEnabled) {
+      if (vlm) {
+        if (vlm.status === 'ok') {
+          vetoed.push(r);
+          continue;
+        }
+      } else if (opts.vlmSkipped) {
+        vetoed.push(r);
+        continue;
+      } else if (eff === 'critical') {
+        eff = 'warning';
+      }
+    }
+    if (eff !== 'ok') counted.push(r);
+    raise(eff);
+  }
+  return { status, counted, vetoed };
+}
+
+/** "AI detection might not be available during this print" — see AIMonitor.checkBudget. */
+export interface BudgetWarning {
+  level: CoverageLevel;
+  message: string;
+  /** Epoch ms of the quota reset. */
+  resetAt?: number;
 }
 
 export interface AIAlert {
@@ -452,6 +524,7 @@ async function analyzeWithVlm(jpeg: Buffer, config: ServiceConfig): Promise<AIAn
     const timeoutMs = isOllama ? 120_000 : 30_000;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
+    noteVisionRequest(config);
     const res = await fetch(endpoint, {
       method: 'POST',
       headers,
@@ -459,6 +532,7 @@ async function analyzeWithVlm(jpeg: Buffer, config: ServiceConfig): Promise<AIAn
       signal: controller.signal,
     });
     clearTimeout(timeout);
+    noteVisionStatus(config, res.status);
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -510,6 +584,7 @@ async function analyzeWithVlm(jpeg: Buffer, config: ServiceConfig): Promise<AIAn
       issues: [],
       description: `VLM error: ${msg.slice(0, 100)}`,
       durationMs: Date.now() - start,
+      failed: true,
     };
   }
 }
@@ -528,6 +603,13 @@ export class AIMonitor extends EventEmitter {
   private consecutiveLowMotion = 0;
   private lastAlertTime = 0;
   private _running = false;
+  /** Epoch ms of the last vision-model call from the monitor (pacing). */
+  private lastVlmAt = 0;
+  private lastSkipReason = '';
+  /** Last coverage warning sent for this print (see checkBudget). */
+  private budgetLevel: CoverageLevel = 'ok';
+  /** The warning in force, for a page that connects mid-print (getConfigSummary). */
+  private budgetWarning: BudgetWarning | null = null;
   private labelConfigs: AILabelConfig[] = buildDefaultLabelConfigs();
   private labelConfigPath: string;
 
@@ -562,13 +644,22 @@ export class AIMonitor extends EventEmitter {
     this.consecutiveLowMotion = 0;
     this.localAnalyzer.reset();
     this.motionDetector.reset();
+    this.budgetLevel = 'ok';
     this.startAnalysisLoop();
+    // Once the printer reports the remaining time, say up front if the Gemini budget
+    // cannot cover this print.
+    setTimeout(() => this.checkBudget(), 20_000).unref?.();
   }
 
   private onPrintEnded(): void {
     log.info('Print ended — stopping monitoring');
     this.isPrinting = false;
     this.stopAnalysisLoop();
+    if (this.budgetLevel !== 'ok') {
+      this.budgetLevel = 'ok';
+      this.budgetWarning = null;
+      this.emit('budget_warning', { level: 'ok', message: '' } satisfies BudgetWarning);
+    }
   }
 
   private startAnalysisLoop(): void {
@@ -587,6 +678,7 @@ export class AIMonitor extends EventEmitter {
 
   private async runAnalysis(): Promise<void> {
     if (!this.isPrinting) return;
+    this.checkBudget();
 
     // Skip analysis during warmup/heating/filament change — only analyze when actively printing
     const subStatus = this.store.status?.machine_status?.sub_status ?? 0;
@@ -624,8 +716,20 @@ export class AIMonitor extends EventEmitter {
       promises.push(this.localAnalyzer.analyze(snapshot, this.labelConfigs));
     }
 
+    // The vision model, paced to the daily budget (vision-budget.ts).
+    let vlmSkipped = false;
     if (this.config.aiVlmEnabled && (this.config.aiVlmApiKey || this.config.aiVlmBaseUrl)) {
-      promises.push(analyzeWithVlm(snapshot, this.config));
+      const d = this.vlmPlan();
+      if (d.call) {
+        this.lastVlmAt = Date.now();
+        promises.push(analyzeWithVlm(snapshot, this.config));
+      } else {
+        vlmSkipped = true;
+        if (d.reason && d.reason !== this.lastSkipReason) {
+          log.warn(`VLM paused: ${d.reason} — only motion (stall) checks until the reset`);
+        }
+        this.lastSkipReason = d.reason ?? '';
+      }
     }
 
     const settled = await Promise.allSettled(promises);
@@ -691,12 +795,20 @@ export class AIMonitor extends EventEmitter {
     };
     this.emit('ai_chart_data', chartData);
 
-    // Determine worst status from this round
-    const worstStatus = results.reduce<'ok' | 'warning' | 'critical'>((worst, r) => {
-      if (r.status === 'critical') return 'critical';
-      if (r.status === 'warning' && worst !== 'critical') return 'warning';
-      return worst;
-    }, 'ok');
+    // What this round counts toward an alert — the VLM confirms local detections.
+    const vlmEnabled =
+      this.config.aiVlmEnabled && !!(this.config.aiVlmApiKey || this.config.aiVlmBaseUrl);
+    const round = scoreRound(results, {
+      requireConfirm: this.config.aiLocalRequireConfirm,
+      vlmEnabled,
+      vlmSkipped,
+    });
+    const worstStatus = round.status;
+    for (const v of round.vetoed) {
+      log.info(
+        `local: ${v.description} — ${vlmSkipped ? 'no VLM check this round' : 'not confirmed by the VLM'}, not counted`,
+      );
+    }
 
     // Track consecutive warnings/criticals
     if (worstStatus === 'critical') {
@@ -713,18 +825,75 @@ export class AIMonitor extends EventEmitter {
       const cooldown = this.config.aiAlertCooldownSec * 1000;
       if (now - this.lastAlertTime > cooldown) {
         this.lastAlertTime = now;
-        const allIssues = results.flatMap((r) => r.issues);
+        // Only what counted: a vetoed local guess is not presented as a finding.
+        const counted = round.counted.length ? round.counted : results.filter((r) => !r.failed);
+        const allIssues = counted.flatMap((r) => r.issues);
         const alert: AIAlert = {
           timestamp: now,
           status: worstStatus === 'ok' ? 'warning' : worstStatus,
           issues: allIssues,
-          description: results.map((r) => r.description).join(' | '),
+          description: counted.map((r) => r.description).join(' | '),
           consecutiveWarnings: this.consecutiveWarnings,
         };
         log.info(`🚨 ALERT: ${alert.description}`);
         this.emit('alert', alert);
       }
     }
+  }
+
+  /**
+   * Warn (once per level, per print) when the vision-model budget will not cover this
+   * print: "AI detection might not be available during this print". Runs at print start
+   * and every round, so a 429 or a budget running dry mid-print is reported too; clears
+   * itself (level `ok`) when the quota resets or the print ends.
+   */
+  checkBudget(now = Date.now()): void {
+    if (!this.isPrinting || !this.config.aiVlmEnabled) return;
+    const u = visionUsage(this.config, now);
+    if (!u.budgeted) return;
+    const remaining = this.store.status?.print_status?.remaining_time_sec;
+    const cov = printCoverage({
+      baseIntervalSec: this.config.aiIntervalSec,
+      used: u.used,
+      limit: u.limit,
+      reserve: u.reserve,
+      exhausted: u.exhausted,
+      printRemainingSec: typeof remaining === 'number' ? remaining : null,
+      msUntilReset: u.resetsInMs,
+    });
+    if (cov.level === this.budgetLevel) return;
+    const rank = { ok: 0, reduced: 1, unavailable: 2 } as const;
+    const worse = rank[cov.level] > rank[this.budgetLevel];
+    this.budgetLevel = cov.level;
+    if (!worse && cov.level !== 'ok') return; // getting better but not yet fine: stay quiet
+    const resets = formatDuration(u.resetsInMs);
+    const message =
+      cov.level === 'unavailable'
+        ? `AI detection might not be available during this print — the daily Gemini limit is used up (${u.exhausted ? 'Google refused further requests' : `${u.used} of ${u.limit} used`}). It resets in ${resets}; until then only the stall check runs.`
+        : cov.level === 'reduced'
+          ? `AI detection might not be available during this print — the Gemini budget left (${Math.max(0, u.limit - u.reserve - u.used)} checks, resets in ${resets}) only allows a check every ${Math.round(cov.gapSec / 60)} min.`
+          : 'AI detection is available again — the Gemini limit has reset.';
+    log.warn(message);
+    const w: BudgetWarning = { level: cov.level, message, resetAt: now + u.resetsInMs };
+    this.budgetWarning = cov.level === 'ok' ? null : w;
+    this.emit('budget_warning', w);
+  }
+
+  /** Ask the vision model this round? Spreads the day's budget over the print. */
+  private vlmPlan(now = Date.now()): ReturnType<typeof vlmDecision> {
+    const u = visionUsage(this.config, now);
+    const remaining = this.store.status?.print_status?.remaining_time_sec;
+    return vlmDecision({
+      now,
+      lastCallAt: this.lastVlmAt,
+      baseIntervalSec: this.config.aiIntervalSec,
+      used: u.used,
+      limit: u.budgeted ? u.limit : 0,
+      reserve: u.reserve,
+      exhausted: u.exhausted,
+      printRemainingSec: typeof remaining === 'number' ? remaining : null,
+      msUntilReset: u.resetsInMs,
+    });
   }
 
   /** Get recent analysis history */
@@ -758,12 +927,18 @@ export class AIMonitor extends EventEmitter {
       vlmProvider: this.config.aiVlmProvider,
       vlmBaseUrl: this.config.aiVlmBaseUrl,
       localEnabled: this.config.aiLocalEnabled,
+      localRequireConfirm: this.config.aiLocalRequireConfirm,
       localModel: this.config.aiLocalModel,
       localReady: this.localAnalyzer.ready,
       intervalSec: this.config.aiIntervalSec,
       alertThreshold: this.config.aiAlertThreshold,
       alertCooldownSec: this.config.aiAlertCooldownSec,
       analysisCount: this.analysisHistory.length,
+      budgetWarning: this.budgetWarning,
+      vlmBudget: {
+        ...visionUsage(this.config),
+        gapSec: this.isPrinting ? this.vlmPlan().gapSec : null,
+      },
       consecutiveWarnings: this.consecutiveWarnings,
     };
   }

@@ -1,11 +1,9 @@
 /**
- * OTA firmware-update progress for Telegram (ELEG-104), read-only.
+ * OTA firmware-update progress (ELEG-104), read-only.
  *
- * Nothing here stands up a bot — like the allowlist test, the grammy wiring is verified
- * by reading. What is pinned is the decision that wiring defers to: which
- * `sub_status_change` events produce a message at all (`classifyOtaTransition`), and
- * what the message says (`formatEvent`, the same function the bot calls — an empty
- * `text` is how it declines to send).
+ * What is pinned is which `sub_status_change` events count as an OTA transition at all
+ * (`classifyOtaTransition`), the Moonraker banner text, and that the store emits the
+ * transition when the service starts mid-update.
  *
  * Every code sequence below is generated. No printer, no MQTT, no OTA method: the
  * events are the shape `StateStore.detectEvents` emits, hand-built.
@@ -16,24 +14,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { MqttBridge } from '../mqtt-bridge.js';
 import { classifyOtaTransition, otaDisplayMessage, otaPhaseName } from '../ota-status.js';
 import { type PrintEvent, StateStore } from '../state-store.js';
-import { formatEvent } from '../telegram.js';
-import { SUB_STATUS_NAMES } from '../../types.js';
-
-const name = (code: number) => SUB_STATUS_NAMES[code] ?? `Unknown (${code})`;
-
-function subStatusEvent(fromCode: number, toCode: number): PrintEvent {
-  return { type: 'sub_status_change', fromCode, toCode, from: name(fromCode), to: name(toCode) };
-}
-
-/** Walk a sub_status sequence the way the store would emit it, collecting every message. */
-function notificationsFor(codes: number[]): string[] {
-  const sent: string[] = [];
-  for (let i = 1; i < codes.length; i++) {
-    const { text } = formatEvent(subStatusEvent(codes[i - 1], codes[i]));
-    if (text) sent.push(text);
-  }
-  return sent;
-}
 
 describe('classifyOtaTransition — which sub_status changes are worth a message', () => {
   it('entering an in-progress phase from a non-OTA state is "entered", for every entry code', () => {
@@ -71,63 +51,6 @@ describe('classifyOtaTransition — which sub_status changes are worth a message
     expect(classifyOtaTransition(0, 2502)).toBeNull();
     expect(classifyOtaTransition(2502, 0)).toBeNull();
     expect(classifyOtaTransition(1061, 1062)).toBeNull();
-  });
-});
-
-describe('formatEvent — Telegram wording for an OTA transition', () => {
-  it('a full successful update (idle → 2701 → 2702 → 2703 → 2704 → idle) sends exactly two messages', () => {
-    const sent = notificationsFor([0, 2701, 2702, 2703, 2704, 0]);
-    expect(sent).toHaveLength(2);
-    expect(sent[0]).toContain('Firmware update in progress');
-    expect(sent[0]).toContain('do not power off the printer');
-    expect(sent[0]).toContain('Downloading');
-    expect(sent[1]).toContain('Firmware update complete');
-    expect(sent[1]).toContain('restart on its own');
-  });
-
-  it('an update that fails (idle → 2701 → 2705 → idle) sends the warning and then the failure', () => {
-    const sent = notificationsFor([0, 2701, 2705, 0]);
-    expect(sent).toHaveLength(2);
-    expect(sent[0]).toContain('do not power off the printer');
-    expect(sent[1]).toContain('Firmware update failed');
-    expect(sent[1]).toContain('Downloading');
-  });
-
-  it('the 2701 → 2702 hop alone sends nothing', () => {
-    expect(formatEvent(subStatusEvent(2701, 2702)).text).toBe('');
-    expect(notificationsFor([2701, 2702, 2703])).toEqual([]);
-  });
-
-  it('leaving an in-progress phase without a terminal code sends the neutral "ended" message', () => {
-    const { text, urgent } = formatEvent(subStatusEvent(2703, 0));
-    expect(text).toContain('Firmware update ended');
-    expect(urgent).toBe(false);
-  });
-
-  it('a non-OTA sub_status change still sends nothing, as before this feature', () => {
-    expect(formatEvent(subStatusEvent(0, 2502)).text).toBe('');
-    expect(formatEvent(subStatusEvent(1061, 1062)).text).toBe('');
-  });
-
-  it('the warning is urgent (audible), the completion is not', () => {
-    expect(formatEvent(subStatusEvent(0, 2703)).urgent).toBe(true);
-    expect(formatEvent(subStatusEvent(2703, 2704)).urgent).toBe(false);
-    expect(formatEvent(subStatusEvent(2703, 2705)).urgent).toBe(true);
-  });
-
-  it('the text is valid MarkdownV2 — the reserved characters it carries are escaped', () => {
-    // '.' and '(' ')' are reserved in MarkdownV2; an unescaped one makes Telegram reject
-    // the whole message with a 400, which is a silent no-notification in production.
-    for (const codes of [
-      [0, 2701],
-      [2703, 2704],
-      [2703, 2705],
-      [2703, 0],
-    ] as const) {
-      const { text } = formatEvent(subStatusEvent(codes[0], codes[1]));
-      const unescaped = text.replace(/\\[_*[\]()~`>#+\-=|{}.!\\]/g, '');
-      expect(unescaped, text).not.toMatch(/[.!()]/);
-    }
   });
 });
 
@@ -192,7 +115,7 @@ describe('StateStore baseline — a service start that lands inside a firmware u
     return { bridge, events };
   }
 
-  it('emits one sub_status_change into the OTA code, which Telegram reads as "entered"', () => {
+  it('emits one sub_status_change into the OTA code, which reads as "entered"', () => {
     const { events } = boot(2703);
     const subs = events.filter((e) => e.type === 'sub_status_change');
     expect(subs).toHaveLength(1);
@@ -200,7 +123,6 @@ describe('StateStore baseline — a service start that lands inside a firmware u
     expect(e.toCode).toBe(2703);
     expect(e.to).toBe('OTA Updating');
     expect(classifyOtaTransition(e.fromCode, e.toCode)).toBe('entered');
-    expect(formatEvent(e).text).toContain('do not power off the printer');
   });
 
   it('emits nothing extra when the baseline is an ordinary idle status', () => {
@@ -220,6 +142,6 @@ describe('StateStore baseline — a service start that lands inside a firmware u
       [-1, 2703],
       [2703, 0],
     ]);
-    expect(formatEvent(subs[1]).text).toContain('Firmware update ended');
+    expect(classifyOtaTransition(subs[1].fromCode, subs[1].toCode)).toBe('ended');
   });
 });

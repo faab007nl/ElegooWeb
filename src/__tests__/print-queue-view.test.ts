@@ -86,3 +86,31 @@ describe('queueRows', () => {
     expect(queueRows(null)).toEqual([]);
   });
 });
+
+describe('queueTimes', () => {
+  it('chains the jobs after the current print, in queue order', async () => {
+    const { queueTimes } = await import('../ui/print-queue-view');
+    const now = 1_000_000;
+    const t = queueTimes(
+      [
+        { filename: 'a.gcode', printTimeSec: 3600 },
+        { filename: 'dir/b.gcode' },
+        { filename: 'c.gcode', printTimeSec: 60 },
+      ],
+      now,
+      600,
+      (p) => (p === 'dir/b.gcode' ? 1800 : undefined),
+    );
+    expect(t[0]).toEqual({ startAt: now + 600_000, endAt: now + 4_200_000, printTimeSec: 3600 });
+    expect(t[1].startAt).toBe(now + 4_200_000);
+    expect(t[1].endAt).toBe(now + 6_000_000);
+    expect(t[2].endAt).toBe(now + 6_060_000);
+  });
+
+  it('stops the chain at a job with no estimate', async () => {
+    const { queueTimes } = await import('../ui/print-queue-view');
+    const t = queueTimes([{ filename: 'x' }, { filename: 'y', printTimeSec: 10 }], 0, null);
+    expect(t[0]).toEqual({ startAt: 0, endAt: null, printTimeSec: null });
+    expect(t[1].startAt).toBeNull();
+  });
+});

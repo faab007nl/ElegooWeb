@@ -76,8 +76,6 @@ ${renderShortcutsTable()}
       <tr><td>GET</td><td>/api/metrics/prometheus</td><td>Prometheus text exposition format</td></tr>
       <tr><td>GET</td><td>/api/files/download</td><td>Download file from printer (?file=&amp;source=local|u-disk)</td></tr>
       <tr><td>POST</td><td>/api/files/upload</td><td>Upload file to printer (multipart, ?source=local|u-disk)</td></tr>
-      <tr><td>GET</td><td>/api/config/telegram</td><td>Telegram bot config</td></tr>
-      <tr><td>POST</td><td>/api/config/telegram</td><td>Update Telegram progress interval</td></tr>
       <tr><td>GET</td><td>/api/config/ai-labels</td><td>AI label configurations</td></tr>
       <tr><td>POST</td><td>/api/config/ai-labels</td><td>Update AI label configs</td></tr>
       <tr><td>DELETE</td><td>/api/config/ai-labels</td><td>Reset AI labels to defaults</td></tr>
